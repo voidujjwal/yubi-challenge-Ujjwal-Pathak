@@ -22,6 +22,10 @@ class UnknownConventionError(BondEngineError, ValueError):
     """A day-count, business-day convention or calendar name is not recognised."""
 
 
+class InvalidMarketDataError(BondEngineError, ValueError):
+    """A yield or price input is unusable (e.g. yield <= -frequency, so 1 + y/f <= 0)."""
+
+
 class NoYieldSolutionError(BondEngineError, ArithmeticError):
     """No yield in the search bracket reproduces the target price."""
 
