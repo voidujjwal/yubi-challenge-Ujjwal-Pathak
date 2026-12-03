@@ -90,3 +90,246 @@ def test_isma_matches_quantlib_inside_a_reference_period():
         ours = year_fraction(DC.ACT_ACT_ISMA, a, b, (ref_start, ref_end), 12 // months)
         theirs = oracle.yearFraction(qd(a), qd(b), qd(ref_start), qd(ref_end))
         assert close(ours, theirs), (a, b, ref_start, ref_end, ours, theirs)
+
+
+# =====================================================================================
+# Bond-level cross-checks: schedule, coupon amounts, accrued interest, price.
+#
+# Mapping to QuantLib:
+#   * Schedule: Backward generation, Unadjusted accrual dates, same EOM flag / first date.
+#     Payment dates are adjusted by the FixedRateBond's payment convention + calendar.
+#   * Coupon day counter:
+#       ACCRUAL_FRACTION -> the bond's day count (ISMA via ActualActual(ISMA, schedule)).
+#       FIXED_PER_PERIOD -> ActualActual(ISMA, schedule) for ACT/* bonds: our proration is
+#         a ratio of actual days, which is exactly ISMA. For 30/360 only when every quasi
+#         period is exactly 360/f 30/360-days (then FIXED == ACCRUAL); otherwise we assert
+#         rate/f directly on regular periods.
+#   * Price: QuantLib's BondFunctions.cleanPrice with Compounded at the bond frequency and
+#     a YIELD day counter of ActualActual(ISMA, schedule) for ACT/* bonds and Thirty360(USA)
+#     for 30/360 bonds. Both reproduce our w (DSC/E) and 1/f per full period.
+#
+# KNOWN DIFFERENCES (investigated; both documented in README):
+#   1. QuantLib discounts to ADJUSTED payment dates; we discount to unadjusted coupon dates
+#      (street convention: a holiday roll does not move the price). Price checks therefore
+#      use UNADJUSTED bonds; adjusted payment dates are still checked in the schedule test.
+#   2. Coupon entitlement. QuantLib treats a coupon as gone once its PAYMENT date <= settle;
+#      we use the COUPON (accrual end) date. They differ only when the payment rolls earlier
+#      (PRECEDING / MODIFIED_* at month end) and settlement is in [payment, coupon date).
+#      QuantLib then reports 0 accrued; we keep the coupon and its accrued, which keeps our
+#      price, accrued and cash flows consistent. Those settlements are excluded below and
+#      covered by test_settlement_between_early_payment_and_coupon_date.
+#   3. QuantLib limitation: ActualActual(ISMA, schedule) is wrong for a single-period
+#      schedule; plain ISMA with the coupon's reference period is used there instead.
+#   4. Stub notional start: QuantLib uses first coupon minus one tenor; we use the bond's
+#      own regular grid (ICMA quasi-coupon dates). See test_stub_notional_start_follows_the_bond_grid.
+# =====================================================================================
+
+from bondengine.calendar import BusinessDayConvention as BDC, HolidayCalendar, load_calendars
+from bondengine.cashflows import accrued_interest, cash_flows
+from bondengine.daycount import thirty_360_us_days
+from bondengine.decimal_ctx import quantize
+from bondengine.instruments import BondSpec, CouponRule
+from bondengine.pricing import dirty_price_unrounded
+from bondengine.schedule import build_schedule, grid_date
+
+from conftest import DATA_DIR
+
+N_BONDS = 400
+PRICE_TOL = Decimal("1e-9")       # per 100 face, absolute
+AMOUNT_REL_TOL = Decimal("1e-12")  # coupon amounts / accrued, relative (QuantLib is double)
+
+QL_BDC = {BDC.UNADJUSTED: ql.Unadjusted, BDC.FOLLOWING: ql.Following,
+          BDC.MODIFIED_FOLLOWING: ql.ModifiedFollowing, BDC.PRECEDING: ql.Preceding,
+          BDC.MODIFIED_PRECEDING: ql.ModifiedPreceding}
+QL_FREQ = {1: ql.Annual, 2: ql.Semiannual, 4: ql.Quarterly, 12: ql.Monthly}
+CAL = load_calendars(DATA_DIR / "holidays.json")["SAMPLE"]
+
+
+def ql_calendar(cal: HolidayCalendar):
+    qc = ql.BespokeCalendar(cal.name)
+    qc.addWeekend(ql.Saturday)
+    qc.addWeekend(ql.Sunday)
+    for year in range(1950, 2151):   # must cover every generated bond
+        for month, day in cal.fixed_annual:
+            qc.addHoliday(ql.Date(day, month, year))
+    for d in cal.dates:
+        qc.addHoliday(qd(d))
+    return qc
+
+
+QL_CAL = ql_calendar(CAL)
+
+
+def rel_close(ours: Decimal, theirs: float, tol=AMOUNT_REL_TOL) -> bool:
+    theirs = Decimal(repr(theirs))
+    return abs(ours - theirs) <= tol * max(Decimal(1), abs(theirs))
+
+
+def random_bond(rng, *, unadjusted=False, thirty_360_days_le_27=False):
+    frequency = rng.choice([1, 2, 4, 12])
+    dc = rng.choice(list(DC))
+    maturity = date(2005, 1, 1) + timedelta(days=rng.randrange(0, 365 * 55))
+    eom = False
+    if dc is DC.THIRTY_360_US and thirty_360_days_le_27:
+        maturity = maturity.replace(day=min(maturity.day, 27))   # 28 Feb is "last of Feb" in 30/360
+    elif rng.random() < 0.3:
+        maturity = maturity.replace(day=days_in_month(maturity.year, maturity.month))
+        eom = True
+    issue = maturity - timedelta(days=rng.randrange(20, 365 * 30))
+    fields = dict(bond_id="QL", face="100", coupon_rate=str(Decimal(rng.randrange(0, 1200)) / 10000),
+                  issue_date=issue, maturity_date=maturity, frequency=frequency, day_count=dc,
+                  business_day_convention=BDC.UNADJUSTED if unadjusted else rng.choice(list(BDC)),
+                  calendar="SAMPLE", end_of_month=eom, coupon_rule=rng.choice(list(CouponRule)))
+    if not eom and rng.random() < 0.25:
+        # Long front stub: first coupon = the SECOND grid date after issue (if it exists).
+        probe = BondSpec(**fields)
+        k = 0
+        while grid_date(probe, k + 1) > issue:
+            k += 1
+        if k >= 2:
+            fields["first_coupon_date"] = grid_date(probe, k - 1)
+    return BondSpec(**fields)
+
+
+def thirty_360_quasi_periods_regular(spec, schedule) -> bool:
+    return all(thirty_360_us_days(a, b) == 360 // spec.frequency
+               for p in schedule for a, b in zip(p.ref_dates, p.ref_dates[1:]))
+
+
+def ql_bond(spec):
+    sched = ql.Schedule(qd(spec.issue_date), qd(spec.maturity_date), ql.Period(QL_FREQ[spec.frequency]),
+                        QL_CAL, ql.Unadjusted, ql.Unadjusted, ql.DateGeneration.Backward,
+                        spec.end_of_month,
+                        qd(spec.first_coupon_date) if spec.first_coupon_date else ql.Date())
+    if len(sched) > 2:
+        isma = ql.ActualActual(ql.ActualActual.ISMA, sched)
+    else:
+        # Known QuantLib limitation: the schedule-based ISMA counter cannot infer the regular
+        # period from a single-period schedule (gives 0.3608 instead of 153/362 = 0.4227 for
+        # 7 Mar -> 7 Aug 2031). Plain ISMA, fed the coupon's reference period, is correct.
+        isma = ql.ActualActual(ql.ActualActual.ISMA)
+    bond_dc = {DC.ACT_360: ql.Actual360(), DC.ACT_365F: ql.Actual365Fixed(),
+               DC.THIRTY_360_US: ql.Thirty360(ql.Thirty360.USA), DC.ACT_ACT_ISMA: isma}[spec.day_count]
+    if spec.coupon_rule is CouponRule.FIXED_PER_PERIOD and spec.day_count is not DC.THIRTY_360_US:
+        coupon_dc = isma
+    else:
+        coupon_dc = bond_dc
+    yield_dc = ql.Thirty360(ql.Thirty360.USA) if spec.day_count is DC.THIRTY_360_US else isma
+    bond = ql.FixedRateBond(0, 100.0, sched, [float(spec.coupon_rate)], coupon_dc,
+                            QL_BDC[spec.business_day_convention], 100.0, qd(spec.issue_date), QL_CAL)
+    return bond, yield_dc
+
+
+def comparable_with_quantlib(spec, schedule) -> bool:
+    return not (spec.coupon_rule is CouponRule.FIXED_PER_PERIOD
+                and spec.day_count is DC.THIRTY_360_US
+                and not thirty_360_quasi_periods_regular(spec, schedule))
+
+
+def test_schedule_and_coupon_amounts_match_quantlib():
+    rng = random.Random(SEED + 2)
+    checked = 0
+    for _ in range(N_BONDS):
+        spec = random_bond(rng)
+        schedule = build_schedule(spec, CAL)
+        flows = cash_flows(spec, schedule)
+        bond, _ = ql_bond(spec)
+        coupons = [c for c in map(ql.as_fixed_rate_coupon, bond.cashflows()) if c is not None]
+        assert len(coupons) == len(flows), spec
+        for ours, c in zip(flows, coupons):
+            p = ours.period
+            assert (qd(p.accrual_start), qd(p.accrual_end), qd(p.payment_date)) == \
+                   (c.accrualStartDate(), c.accrualEndDate(), c.date()), spec
+            if p.is_stub and qd(p.ref_dates[-2]) != c.referencePeriodStart():
+                # Known difference 4: QuantLib takes a stub's notional start as first coupon
+                # minus one tenor; we take the bond's own grid date (ICMA quasi-coupon date).
+                # They differ only when the grid day was clamped (maturity on the 29th-31st,
+                # no EOM rule). Pinned in test_stub_notional_start_follows_the_bond_grid.
+                assert p.ref_dates[-2] == grid_date(spec, len(schedule))
+                continue
+            if comparable_with_quantlib(spec, schedule):
+                assert rel_close(ours.coupon, c.amount()), (spec, p, ours.coupon, c.amount())
+            elif not p.is_stub:   # FIXED_PER_PERIOD 30/360 with an irregular 30/360 quasi period
+                assert quantize(ours.coupon) == quantize(100 * spec.coupon_rate / spec.frequency)
+        checked += 1
+    assert checked == N_BONDS
+
+
+def _between_coupon_and_payment(flows, settle) -> bool:
+    """Known difference 2: settle between a coupon date and its rolled payment date, in either
+    order. PRECEDING: [payment, coupon) can hold a business day. FOLLOWING: [coupon, payment)
+    holds only non-business days (e.g. a Sunday settlement)."""
+    return any(min(cf.period.payment_date, cf.period.accrual_end) <= settle
+               < max(cf.period.payment_date, cf.period.accrual_end) for cf in flows)
+
+
+def test_accrued_interest_matches_quantlib():
+    rng = random.Random(SEED + 3)
+    compared = 0
+    for _ in range(N_BONDS):
+        spec = random_bond(rng)
+        schedule = build_schedule(spec, CAL)
+        if not comparable_with_quantlib(spec, schedule):
+            continue
+        flows = cash_flows(spec, schedule)
+        bond, _ = ql_bond(spec)
+        for _ in range(5):
+            settle = spec.issue_date + timedelta(days=rng.randrange(0, (spec.maturity_date - spec.issue_date).days))
+            if _between_coupon_and_payment(flows, settle):
+                continue
+            ql.Settings.instance().evaluationDate = qd(settle)
+            ours = accrued_interest(spec, flows, settle)
+            assert rel_close(ours, bond.accruedAmount(qd(settle))), (spec, settle, ours)
+            compared += 1
+    assert compared > N_BONDS * 3
+
+
+def test_dirty_price_matches_quantlib():
+    rng = random.Random(SEED + 4)
+    worst = Decimal(0)
+    for _ in range(N_BONDS):
+        spec = random_bond(rng, unadjusted=True, thirty_360_days_le_27=True)
+        flows = cash_flows(spec, build_schedule(spec, CAL))
+        bond, yield_dc = ql_bond(spec)
+        for _ in range(3):
+            settle = spec.issue_date + timedelta(days=rng.randrange(0, (spec.maturity_date - spec.issue_date).days))
+            ytm = Decimal(rng.randrange(-200, 1500)) / 10000
+            ql.Settings.instance().evaluationDate = qd(settle)
+            theirs = (ql.BondFunctions.cleanPrice(bond, float(ytm), yield_dc, ql.Compounded,
+                                                  QL_FREQ[spec.frequency], qd(settle))
+                      + bond.accruedAmount(qd(settle)))
+            ours = dirty_price_unrounded(spec, flows, settle, ytm)
+            diff = abs(ours - Decimal(repr(theirs)))
+            worst = max(worst, diff)
+            assert diff <= PRICE_TOL, (spec, settle, ytm, ours, theirs)
+    print(f"worst |dirty - QuantLib| = {worst:.2e} per 100")
+
+
+def test_settlement_between_early_payment_and_coupon_date():
+    # Known difference 2, pinned down. 15 Jun 2025 is a Sunday; PRECEDING pays Fri 13 Jun.
+    # Settling Fri 13 Jun: we keep the 15 Jun coupon (entitlement by coupon date) and charge
+    # accrued for 15 Dec 2024 -> 13 Jun 2025 = 180 of 182 days. QuantLib says 0 accrued.
+    spec = BondSpec(bond_id="KD2", face="100", coupon_rate="0.05", issue_date=date(2020, 6, 15),
+                    maturity_date=date(2030, 6, 15), frequency=2, day_count=DC.ACT_ACT_ISMA,
+                    business_day_convention=BDC.PRECEDING, calendar="SAMPLE")
+    flows = cash_flows(spec, build_schedule(spec, CAL))
+    settle = date(2025, 6, 13)
+    ours = accrued_interest(spec, flows, settle)
+    assert quantize(ours) == quantize(Decimal(5) * 180 / 364)   # 2.4725274725
+    bond, _ = ql_bond(spec)
+    assert bond.accruedAmount(qd(settle)) == 0.0   # QuantLib's view, recorded for the write-up
+
+
+def test_stub_notional_start_follows_the_bond_grid():
+    # Known difference 4, pinned. Maturity 31 Aug 2051, semiannual, no EOM rule: the regular
+    # dates alternate 28 Feb / 31 Aug. The stub 27 Oct 2041 -> 28 Feb 2042 sits in the quasi
+    # period 31 Aug 2041 -> 28 Feb 2042 (181 days): coupon = 100 * r * 124 / (2 * 181).
+    # QuantLib uses 28 Aug 2041 (= 28 Feb - 6M, 184 days), which is not a date of this bond.
+    spec = BondSpec(bond_id="KD4", face="100", coupon_rate="0.0300", issue_date=date(2041, 10, 27),
+                    maturity_date=date(2051, 8, 31), frequency=2, day_count=DC.ACT_ACT_ISMA,
+                    business_day_convention=BDC.UNADJUSTED)
+    stub = cash_flows(spec, build_schedule(spec, CAL))[0]
+    assert stub.period.ref_dates == (date(2041, 8, 31), date(2042, 2, 28))
+    assert quantize(stub.coupon) == quantize(Decimal(3) * 124 / 362)
+    bond, _ = ql_bond(spec)
+    assert ql.as_fixed_rate_coupon(bond.cashflows()[0]).referencePeriodStart() == ql.Date(28, 8, 2041)
