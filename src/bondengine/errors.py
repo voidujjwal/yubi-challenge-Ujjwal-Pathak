@@ -1,0 +1,30 @@
+"""Typed exceptions. Every failure the engine reports is a subclass of BondEngineError,
+so callers can catch one base class, and tests can assert the precise type."""
+
+
+class BondEngineError(Exception):
+    """Base class for all engine errors."""
+
+
+class InvalidDateError(BondEngineError, ValueError):
+    """A date string could not be parsed, or a date is impossible (e.g. 2023-02-29)."""
+
+
+class InvalidBondSpecError(BondEngineError, ValueError):
+    """The term sheet is inconsistent: non-positive face, maturity <= issue, bad frequency..."""
+
+
+class SettlementError(BondEngineError, ValueError):
+    """Settlement date is outside [issue, maturity)."""
+
+
+class UnknownConventionError(BondEngineError, ValueError):
+    """A day-count, business-day convention or calendar name is not recognised."""
+
+
+class NoYieldSolutionError(BondEngineError, ArithmeticError):
+    """No yield in the search bracket reproduces the target price."""
+
+
+class YieldNotConvergedError(BondEngineError, ArithmeticError):
+    """The solver hit its iteration cap or failed the Decimal residual check."""
