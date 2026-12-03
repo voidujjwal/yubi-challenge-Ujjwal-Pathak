@@ -4,13 +4,34 @@ boundary with a typed error instead of deep inside pricing."""
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal, InvalidOperation
+from enum import Enum
 
 from .calendar import BusinessDayConvention
 from .dates import parse_date
 from .daycount import DayCount
-from .errors import InvalidBondSpecError
+from .errors import InvalidBondSpecError, UnknownConventionError
 
 ALLOWED_FREQUENCIES = (1, 2, 4, 12)
+
+
+class CouponRule(Enum):
+    """How a coupon amount is derived from the annual rate (see cashflows.coupon_fraction).
+
+    ACCRUAL_FRACTION: coupon = face x rate x DCF(start, end). Varies per period under ACT/360.
+    FIXED_PER_PERIOD: coupon = face x rate / f for a regular period; a stub is prorated by the
+                      bond's day count within each quasi-coupon period.
+    """
+    ACCRUAL_FRACTION = "ACCRUAL_FRACTION"
+    FIXED_PER_PERIOD = "FIXED_PER_PERIOD"
+
+    @classmethod
+    def parse(cls, value) -> "CouponRule":
+        if isinstance(value, cls):
+            return value
+        try:
+            return cls(str(value).strip().upper())
+        except ValueError:
+            raise UnknownConventionError(f"unknown coupon rule {value!r}") from None
 
 
 def _decimal_field(name: str, value) -> Decimal:
@@ -45,6 +66,7 @@ class BondSpec:
     calendar: str = "WEEKENDS_ONLY"
     end_of_month: bool = False
     first_coupon_date: date | None = None
+    coupon_rule: CouponRule = CouponRule.ACCRUAL_FRACTION
 
     def __post_init__(self):
         # Normalise loosely-typed input (CSV strings) in place; frozen requires object.__setattr__.
@@ -57,6 +79,7 @@ class BondSpec:
             set_(self, "first_coupon_date", parse_date(self.first_coupon_date))
         set_(self, "day_count", DayCount.parse(self.day_count))
         set_(self, "business_day_convention", BusinessDayConvention.parse(self.business_day_convention))
+        set_(self, "coupon_rule", CouponRule.parse(self.coupon_rule))
         try:
             set_(self, "frequency", int(self.frequency))
         except (TypeError, ValueError):
