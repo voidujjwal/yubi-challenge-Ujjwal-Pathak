@@ -67,6 +67,16 @@ def periods_to_next_coupon(spec: BondSpec, settlement: date, period) -> Decimal:
                 - quasi_periods(spec, period.accrual_start, settlement, period))
 
 
+def flow_times(spec: BondSpec, flows: tuple, settlement: date) -> tuple:
+    """The remaining flows as (amount, t) pairs, t = w + k - 1 in coupon periods.
+    The price formula, the yield solver and the analytics all discount these same pairs."""
+    check_settlement(spec, settlement)
+    remaining = remaining_flows(flows, settlement)
+    with engine_context():
+        w = periods_to_next_coupon(spec, settlement, remaining[0].period)
+        return tuple((cf.amount, w + k) for k, cf in enumerate(remaining))
+
+
 def dirty_price_unrounded(spec: BondSpec, flows: tuple, settlement: date, ytm: Decimal) -> Decimal:
     check_settlement(spec, settlement)
     remaining = remaining_flows(flows, settlement)
