@@ -333,3 +333,38 @@ def test_stub_notional_start_follows_the_bond_grid():
     assert quantize(stub.coupon) == quantize(Decimal(3) * 124 / 362)
     bond, _ = ql_bond(spec)
     assert ql.as_fixed_rate_coupon(bond.cashflows()[0]).referencePeriodStart() == ql.Date(28, 8, 2041)
+
+
+def test_yield_from_clean_price_matches_quantlib():
+    # Same bonds as the price check. Each engine solves for the yield from the SAME 10-decimal
+    # clean quote. Tolerance: 1e-10 on the yield, widened only where the price barely moves
+    # with yield (very short bonds), to the yield change worth 1e-9 of price.
+    from bondengine.pricing import flow_times, price_flows
+    from bondengine.yield_solver import solve_yield
+    rng = random.Random(SEED + 5)
+    worst = Decimal(0)
+    compared = 0
+    for _ in range(N_BONDS):
+        spec = random_bond(rng, unadjusted=True, thirty_360_days_le_27=True)
+        flows = cash_flows(spec, build_schedule(spec, CAL))
+        bond, yield_dc = ql_bond(spec)
+        settle = spec.issue_date + timedelta(days=rng.randrange(0, (spec.maturity_date - spec.issue_date).days))
+        if all(t == 0 for _, t in flow_times(spec, flows, settle)):
+            continue
+        true_y = Decimal(rng.randrange(-200, 1500)) / 10000
+        clean = price_flows(spec, flows, settle, true_y).clean
+        ours = solve_yield(spec, flows, settle, clean).ytm
+        ql.Settings.instance().evaluationDate = qd(settle)
+        theirs = Decimal(repr(ql.BondFunctions.bondYield(
+            bond, ql.BondPrice(float(clean), ql.BondPrice.Clean), yield_dc, ql.Compounded,
+            QL_FREQ[spec.frequency], qd(settle), 1e-14, 500, 0.05)))
+        bp = Decimal("0.0001")
+        slope = abs(dirty_price_unrounded(spec, flows, settle, true_y - bp)
+                    - dirty_price_unrounded(spec, flows, settle, true_y + bp)) / (2 * bp)
+        tol = max(Decimal("1e-10"), Decimal("1e-9") / slope)
+        diff = abs(ours - theirs)
+        worst = max(worst, diff if tol == Decimal("1e-10") else Decimal(0))
+        assert diff <= tol, (spec, settle, clean, ours, theirs, tol)
+        compared += 1
+    assert compared > N_BONDS * 0.95
+    print(f"compared {compared} yields; worst |ytm - QuantLib| (normal-slope bonds) = {worst:.2e}")
