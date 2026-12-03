@@ -122,6 +122,8 @@ def test_isma_matches_quantlib_inside_a_reference_period():
 #      schedule; plain ISMA with the coupon's reference period is used there instead.
 #   4. Stub notional start: QuantLib uses first coupon minus one tenor; we use the bond's
 #      own regular grid (ICMA quasi-coupon dates). See test_stub_notional_start_follows_the_bond_grid.
+#   5. DV01: ours is first order (D_mod x dirty x 1bp). QuantLib's basisPointValue adds the
+#      convexity term (C x dirty x bp^2 / 2) and has the opposite sign. See test_risk_measures.
 # =====================================================================================
 
 from bondengine.calendar import BusinessDayConvention as BDC, HolidayCalendar, load_calendars
@@ -368,3 +370,44 @@ def test_yield_from_clean_price_matches_quantlib():
         compared += 1
     assert compared > N_BONDS * 0.95
     print(f"compared {compared} yields; worst |ytm - QuantLib| (normal-slope bonds) = {worst:.2e}")
+
+
+def test_risk_measures_match_quantlib():
+    # QuantLib's Macaulay / Modified duration, convexity and basis-point value on the same
+    # bonds as the price check. Relative tolerance 1e-9 (QuantLib works in doubles).
+    from bondengine.analytics import risk_measures_unrounded
+    from bondengine.pricing import flow_times
+    rng = random.Random(SEED + 6)
+    worst = Decimal(0)
+    compared = 0
+    for _ in range(N_BONDS):
+        spec = random_bond(rng, unadjusted=True, thirty_360_days_le_27=True)
+        flows = cash_flows(spec, build_schedule(spec, CAL))
+        bond, yield_dc = ql_bond(spec)
+        settle = spec.issue_date + timedelta(days=rng.randrange(0, (spec.maturity_date - spec.issue_date).days))
+        if all(t == 0 for _, t in flow_times(spec, flows, settle)):
+            continue
+        y = Decimal(rng.randrange(-200, 1500)) / 10000
+        ql.Settings.instance().evaluationDate = qd(settle)
+        rate = ql.InterestRate(float(y), yield_dc, ql.Compounded, QL_FREQ[spec.frequency])
+        price, mac, mod, conv = risk_measures_unrounded(spec, flows, settle, y)
+        theirs = {
+            "macaulay": ql.BondFunctions.duration(bond, rate, ql.Duration.Macaulay, qd(settle)),
+            "modified": ql.BondFunctions.duration(bond, rate, ql.Duration.Modified, qd(settle)),
+            "convexity": ql.BondFunctions.convexity(bond, rate, qd(settle)),
+            # Known difference 5: QuantLib's basisPointValue is the SECOND-order price change for
+            # +1bp, -(D_mod P bp) + C P bp^2 / 2. Our DV01 is first order, D_mod P bp (spec). We
+            # compare QuantLib with our DV01 minus that convexity term (observed match ~4e-14).
+            "dv01_second_order": -ql.BondFunctions.basisPointValue(bond, rate, qd(settle)),
+        }
+        ours = {"macaulay": mac, "modified": mod, "convexity": conv,
+                "dv01_second_order": (mod * price * Decimal("0.0001")
+                                      - conv * price * Decimal("0.0001") ** 2 / 2)}
+        for name in ours:
+            t = Decimal(repr(theirs[name]))
+            rel = abs(ours[name] - t) / max(Decimal(1), abs(t))
+            worst = max(worst, rel)
+            assert rel <= Decimal("1e-9"), (name, spec, settle, y, ours[name], t)
+        compared += 1
+    assert compared > N_BONDS * 0.95
+    print(f"compared {compared} bonds x 4 measures; worst relative diff = {worst:.2e}")
