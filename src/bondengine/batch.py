@@ -9,12 +9,14 @@ Results come back in INPUT ORDER regardless of the number of worker processes.
 
 Performance features (measured in the benchmark). None of them changes a single digit of
 any result: they only avoid computing the same thing twice.
-  * Two-level cache per term sheet (the economic terms: every field except bond_id and face).
+  * Two-level cache, keyed by term sheet (the economic terms: every field except bond_id
+    and face).
     Level 1: cash flows per 100 face, built once per term sheet.
-    Level 2: the SettledFlows view at the last settlement date asked for (remaining flows,
-    times, w, accrued): everything that depends on the date but not on the yield. Positions
-    in the same issue valued on the same date share it. One view per term sheet keeps memory
-    bounded by the number of term sheets, whatever the number of settlement dates.
+    Level 2: ONE slot holding the SettledFlows view (remaining flows, times, w, accrued:
+    everything that depends on the date but not on the yield) of the (term sheet,
+    settlement) in progress. Positions in the same issue valued on the same date share it.
+    Rows arrive grouped by that pair, so one slot hits as often as a view per term sheet
+    would, and memory holds one view however many term sheets and dates there are.
   * One discounting pass per quote. The view memoises the present values of the last yield,
     so the solver's Decimal verdict, the price and the risk measures share one pass (before:
     two passes for a YIELD quote, three for a CLEAN_PRICE quote).
@@ -161,40 +163,32 @@ def analyse(spec: BondSpec, flows: tuple, settlement: date, quote_type: QuoteTyp
 term_key = attrgetter(*(f.name for f in fields(BondSpec) if f.name not in ("bond_id", "face")))
 
 
-class _TermSheetEntry:
-    """Cache entry for one term sheet: its cash flows, and the settled view at the last
-    settlement date asked for (see the module docstring)."""
-
-    def __init__(self, flows: tuple):
-        self.flows = flows
-        self.settlement = None
-        self.settled = None
-
-    def settled_at(self, spec: BondSpec, settlement: date) -> SettledFlows:
-        if self.settled is None or self.settlement != settlement:
-            # may raise SettlementError: then nothing is cached and the old view stays valid
-            self.settled = settle_flows(spec, self.flows, settlement)
-            self.settlement = settlement
-        return self.settled
-
-
 def _build_flows(spec: BondSpec, calendars: dict) -> tuple:
     return cash_flows(spec, build_schedule(spec, get_calendar(calendars, spec.calendar)))
 
 
-def _entry(spec: BondSpec, calendars: dict, cache: dict) -> _TermSheetEntry:
-    key = term_key(spec)
-    entry = cache.get(key)
-    if entry is None:
-        entry = cache[key] = _TermSheetEntry(_build_flows(spec, calendars))
-    return entry
-
-
 def flows_for(spec: BondSpec, calendars: dict, cache: dict | None) -> tuple:
-    """Cash flows per 100 face, cached by term sheet."""
+    """Cash flows per 100 face, cached by term sheet (level 1)."""
     if cache is None:
         return _build_flows(spec, calendars)
-    return _entry(spec, calendars, cache).flows
+    key = term_key(spec)
+    flows = cache.get(key)
+    if flows is None:
+        flows = cache[key] = _build_flows(spec, calendars)
+    return flows
+
+
+_VIEW_SLOT = "settled view"   # level 2's one slot in the cache dict; term keys are tuples
+
+
+def _settled_view(cache: dict, spec: BondSpec, flows: tuple, settlement: date) -> SettledFlows:
+    """Level 2: the view of (these flows, settlement), rebuilt when either changes. The flows
+    tuple is the term sheet's identity: level 1 holds exactly one per term sheet."""
+    slot = cache.get(_VIEW_SLOT)
+    if slot is None or slot[0] is not flows or slot[1] != settlement:
+        # may raise SettlementError: then the slot keeps the previous, still valid, view
+        slot = cache[_VIEW_SLOT] = (flows, settlement, settle_flows(spec, flows, settlement))
+    return slot[2]
 
 
 def price_quote(bonds: dict, quote: Quote, calendars: dict, elasticity: Decimal,
@@ -210,8 +204,8 @@ def price_quote(bonds: dict, quote: Quote, calendars: dict, elasticity: Decimal,
         if cache is None:
             flows, settle = _build_flows(spec, calendars), None
         else:
-            entry = _entry(spec, calendars, cache)
-            flows, settle = entry.flows, partial(entry.settled_at, spec, settlement)
+            flows = flows_for(spec, calendars, cache)
+            settle = partial(_settled_view, cache, spec, flows, settlement)
         return BatchRow(quote, analyse(spec, flows, settlement, quote_type, quote.value, elasticity,
                                        settle))
     except BondEngineError as exc:

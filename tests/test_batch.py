@@ -227,16 +227,22 @@ def test_mixed_settlements_identical_with_cache_on_off_and_any_worker_count():
     assert len(quotes) // 10 < len(ok) < len(quotes)   # priced rows and error rows both present
 
 
-def test_settled_view_is_rebuilt_whenever_the_settlement_changes():
-    # One cache, settlements alternating (including an invalid one in between): every row
-    # must equal the same quote priced from scratch.
+def test_settled_view_is_rebuilt_whenever_the_term_sheet_or_settlement_changes():
+    # One cache; term sheets and settlements alternating, with an invalid date in between:
+    # every row must equal the same quote priced from scratch, digit for digit.
     from bondengine.batch import DEFAULT_ELASTICITY, price_quote
+    bonds = {"A": SPEC, "A2": make_spec(bond_id="A2", face="50"),          # same term sheet
+             "C": make_spec(bond_id="C", coupon_rate="0.0725")}            # another one
     cache = {}
     for settlement in ["2023-09-01", "2024-01-15", "2019-01-01", "2023-09-01", "2025-06-15",
                        "2024-01-15", "2023-09-01"]:
-        for quote in (Quote("A", settlement, "YIELD", "0.061"), Quote("A", settlement, "CLEAN_PRICE", "97.5")):
-            cached = price_quote({"A": SPEC}, quote, CALS, DEFAULT_ELASTICITY, cache)
-            assert cached == price_quote({"A": SPEC}, quote, CALS, DEFAULT_ELASTICITY, None), quote
+        for bond_id in ("A", "C", "A2", "A"):
+            for quote in (Quote(bond_id, settlement, "YIELD", "0.061"),
+                          Quote(bond_id, settlement, "CLEAN_PRICE", "97.5")):
+                cached = price_quote(bonds, quote, CALS, DEFAULT_ELASTICITY, cache)
+                fresh = price_quote(bonds, quote, CALS, DEFAULT_ELASTICITY, None)
+                assert repr(cached) == repr(fresh), quote
+    assert len(cache) == 3        # two term sheets' flows + the one view slot
 
 
 def test_bad_value_is_reported_before_bad_settlement_with_the_cache_on():
