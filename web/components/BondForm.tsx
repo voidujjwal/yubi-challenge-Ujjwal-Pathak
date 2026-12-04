@@ -44,20 +44,19 @@ export default function BondForm({ form, setForm, conventions, activePreset, onP
       <Card title="Presets" aside="real edge cases" delay={0.05}>
         <div className="flex flex-wrap gap-2">
           {PRESETS.map((p, i) => (
-            <motion.button
+            <button
               key={p.name}
               type="button"
               title={p.note}
-              whileHover={{ y: -2 }}
-              whileTap={{ scale: 0.96 }}
-              transition={spring}
+              aria-pressed={activePreset === i}
               onClick={() => onPreset(i)}
-              className={`rounded-full border px-3 py-1 text-xs transition-colors ${
+              // Tailwind's hover: only applies where a pointer can hover, so a tap never lifts the chip
+              className={`rounded-full border px-3 py-1 text-xs transition-[translate,scale,color,background-color,border-color] duration-150 ease-[var(--ease-out)] hover:-translate-y-0.5 active:scale-[0.97] motion-reduce:hover:translate-y-0 ${
                 activePreset === i ? "border-accent bg-accent text-accent-ink" : "border-line bg-surface-2 text-ink-2 hover:text-ink"
               }`}
             >
               {p.name}
-            </motion.button>
+            </button>
           ))}
         </div>
       </Card>
@@ -138,7 +137,7 @@ export default function BondForm({ form, setForm, conventions, activePreset, onP
               role="switch"
               aria-checked={form.bond.end_of_month}
               onClick={() => bond("end_of_month", !form.bond.end_of_month)}
-              className={`relative h-6 w-11 rounded-full transition-colors ${form.bond.end_of_month ? "bg-accent" : "bg-surface-2 ring-1 ring-line"}`}
+              className={`relative h-6 w-11 rounded-full transition-[background-color,scale] duration-150 active:scale-[0.95] ${form.bond.end_of_month ? "bg-accent" : "bg-surface-2 ring-1 ring-line"}`}
             >
               <motion.span layout transition={spring}
                 className={`absolute top-1 h-4 w-4 rounded-full bg-ink ${form.bond.end_of_month ? "right-1" : "left-1"}`} />

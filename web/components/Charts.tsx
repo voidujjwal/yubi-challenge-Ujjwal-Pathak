@@ -8,12 +8,15 @@ import {
 } from "recharts";
 import { plain, rateToPercent } from "@/lib/decimal";
 import type { PriceResponse } from "@/lib/types";
+import { EASE_OUT } from "./motion";
 import { Card, Segmented } from "./ui";
 
 // Charts plot floats (pixels need no 34 digits); every tooltip and the table show the
 // engine's exact strings.
 const C = { s1: "var(--series-1)", s2: "var(--series-2)", s3: "var(--series-3)", grid: "var(--grid)",
   axis: "#4b6468", neutral: "var(--neutral-mark)" };
+// Charts re-draw on every re-price, so the morph stays short: the numbers are what you read.
+const CHART_MS = 250;
 const axisProps = { stroke: C.axis, tick: { fill: C.axis, fontSize: 11 }, tickLine: false, axisLine: { stroke: C.grid } };
 
 type Row = Record<string, string | number | boolean | null>;
@@ -58,7 +61,7 @@ function PriceYield({ data }: { data: PriceResponse }) {
         options={[{ value: "levels", label: "Price curve" }, { value: "error", label: "Approximation error" }]} />}>
       <AnimatePresence mode="wait" initial={false}>
         <motion.div key={view} initial={{ opacity: 0, x: 12 }} animate={{ opacity: 1, x: 0 }}
-          exit={{ opacity: 0, x: -12 }} transition={{ duration: 0.2 }} className="h-72">
+          exit={{ opacity: 0, x: -12 }} transition={{ duration: 0.2, ease: EASE_OUT }} className="h-72">
           <ResponsiveContainer>
             {view === "levels" ? (
               <LineChart data={rows} margin={{ top: 8, right: 12, bottom: 4, left: 0 }}>
@@ -71,8 +74,8 @@ function PriceYield({ data }: { data: PriceResponse }) {
                     { key: "cleanS", label: "clean", color: C.s2 },
                   ]} />} />
                 <Legend iconType="plainline" wrapperStyle={{ fontSize: 12, color: C.axis }} />
-                <Line name="dirty" dataKey="dirty" stroke={C.s1} strokeWidth={2} dot={false} animationDuration={700} />
-                <Line name="clean" dataKey="clean" stroke={C.s2} strokeWidth={2} dot={false} animationDuration={700} />
+                <Line name="dirty" dataKey="dirty" stroke={C.s1} strokeWidth={2} dot={false} animationDuration={CHART_MS} animationEasing="ease-out" />
+                <Line name="clean" dataKey="clean" stroke={C.s2} strokeWidth={2} dot={false} animationDuration={CHART_MS} animationEasing="ease-out" />
                 <ReferenceDot x={x} y={Number(data.result.dirty_price)} r={5} fill={C.s1} stroke="var(--surface-1)" strokeWidth={2} />
                 <ReferenceDot x={x} y={Number(data.result.clean_price)} r={5} fill={C.s2} stroke="var(--surface-1)" strokeWidth={2} />
               </LineChart>
@@ -90,8 +93,8 @@ function PriceYield({ data }: { data: PriceResponse }) {
                 <Legend iconType="plainline" wrapperStyle={{ fontSize: 12, color: C.axis }} />
                 <ReferenceLine y={0} stroke={C.axis} strokeOpacity={0.4} />
                 <ReferenceLine x={x} stroke={C.axis} strokeOpacity={0.4} strokeDasharray="3 3" />
-                <Line name="duration only" dataKey="durErr" stroke={C.s2} strokeWidth={2} dot={false} animationDuration={700} />
-                <Line name="duration + convexity" dataKey="convErr" stroke={C.s3} strokeWidth={2} dot={false} animationDuration={700} />
+                <Line name="duration only" dataKey="durErr" stroke={C.s2} strokeWidth={2} dot={false} animationDuration={CHART_MS} animationEasing="ease-out" />
+                <Line name="duration + convexity" dataKey="convErr" stroke={C.s3} strokeWidth={2} dot={false} animationDuration={CHART_MS} animationEasing="ease-out" />
               </LineChart>
             )}
           </ResponsiveContainer>
@@ -116,12 +119,11 @@ function CashFlows({ data }: { data: PriceResponse }) {
   const remaining = data.cash_flows.filter((f) => f.remaining).length;
   return (
     <Card title="Cash flows" delay={0.1} aside={
-      <button type="button" onClick={() => setTable(!table)} className="rounded-md border border-line px-2 py-0.5 hover:text-ink">
-        {table ? "chart" : "table"}
-      </button>}>
+      <Segmented id="cf" value={table ? "table" : "chart"} onChange={(v) => setTable(v === "table")}
+        options={[{ value: "chart", label: "Chart" }, { value: "table", label: "Table" }]} />}>
       <AnimatePresence mode="wait" initial={false}>
         {table ? (
-          <motion.div key="t" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+          <motion.div key="t" initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.2, ease: EASE_OUT }}
             className="max-h-72 overflow-auto rounded-lg border border-line">
             <table className="num w-full text-xs">
               <thead className="sticky top-0 bg-surface-2 text-ink-2">
@@ -130,7 +132,7 @@ function CashFlows({ data }: { data: PriceResponse }) {
               </thead>
               <tbody>
                 {data.cash_flows.map((f) => (
-                  <tr key={f.accrual_end} className={`border-t border-line ${f.remaining ? "text-ink" : "text-ink-2/60"}`}>
+                  <tr key={f.accrual_end} className={`border-t border-line transition-colors duration-150 hover:bg-surface-2/60 ${f.remaining ? "text-ink" : "text-ink-2/60"}`}>
                     <td className="px-2 py-1">{f.payment_date}{f.is_stub ? " ·stub" : ""}</td>
                     <td className="px-2 py-1 text-right">{f.accrual_end}</td>
                     <td className="px-2 py-1 text-right">{plain(f.coupon)}</td>
@@ -143,7 +145,7 @@ function CashFlows({ data }: { data: PriceResponse }) {
             </table>
           </motion.div>
         ) : (
-          <motion.div key="c" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="h-64">
+          <motion.div key="c" initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.2, ease: EASE_OUT }} className="h-64">
             <ResponsiveContainer>
               <BarChart data={rows} barGap={2} margin={{ top: 8, right: 12, bottom: 4, left: 0 }}>
                 <CartesianGrid stroke={C.grid} vertical={false} />
@@ -156,10 +158,10 @@ function CashFlows({ data }: { data: PriceResponse }) {
                     { key: "tS", label: "t (periods)" },
                   ]} />} />
                 <Legend wrapperStyle={{ fontSize: 12, color: C.axis }} />
-                <Bar name="amount (paid flows grey)" dataKey="amount" fill={C.s1} radius={[4, 4, 0, 0]} animationDuration={600}>
+                <Bar name="amount (paid flows grey)" dataKey="amount" fill={C.s1} radius={[4, 4, 0, 0]} animationDuration={CHART_MS} animationEasing="ease-out">
                   {rows.map((r) => <Cell key={r.date} fill={r.remaining ? C.s1 : C.neutral} />)}
                 </Bar>
-                <Bar name="present value" dataKey="pv" fill={C.s3} radius={[4, 4, 0, 0]} animationDuration={600} />
+                <Bar name="present value" dataKey="pv" fill={C.s3} radius={[4, 4, 0, 0]} animationDuration={CHART_MS} animationEasing="ease-out" />
               </BarChart>
             </ResponsiveContainer>
           </motion.div>
@@ -191,7 +193,7 @@ function DurationContribution({ data }: { data: PriceResponse }) {
             <YAxis {...axisProps} width={56} tickFormatter={(v: number) => v.toFixed(2)} />
             <Tooltip cursor={{ fill: "rgba(6,82,92,0.05)" }}
               content={<ExactTooltip rows={[{ key: "yearsS", label: "contribution", color: C.s1 }]} />} />
-            <Bar dataKey="years" fill={C.s1} radius={[4, 4, 0, 0]} animationDuration={600} />
+            <Bar dataKey="years" fill={C.s1} radius={[4, 4, 0, 0]} animationDuration={CHART_MS} animationEasing="ease-out" />
           </BarChart>
         </ResponsiveContainer>
       </div>
@@ -202,7 +204,7 @@ function DurationContribution({ data }: { data: PriceResponse }) {
 
 export default function Charts({ data }: { data: PriceResponse }) {
   return (
-    <div className="grid gap-5 2xl:grid-cols-2">
+    <div className="grid grid-cols-1 gap-5 2xl:grid-cols-2">
       <div className="2xl:col-span-2"><PriceYield data={data} /></div>
       <CashFlows data={data} />
       <DurationContribution data={data} />

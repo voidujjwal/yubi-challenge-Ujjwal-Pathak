@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, MotionConfig, motion } from "motion/react";
 import { conventions as fetchConventions, price } from "@/lib/api";
 import type { Conventions, EngineError, FormState, PriceResponse } from "@/lib/types";
 import BondForm, { FALLBACK_CONVENTIONS, formProblems } from "./BondForm";
@@ -60,6 +60,8 @@ export default function PricingApp() {
   const edit = (f: FormState) => { setForm(f); setPreset(null); };
 
   return (
+    // reducedMotion="user": with the OS setting on, Motion keeps the fades and drops every movement
+    <MotionConfig reducedMotion="user">
     <main className="mx-auto flex w-full max-w-[1500px] flex-col gap-6 px-4 py-8 md:px-8">
       <nav className="flex items-center justify-between border-b border-line pb-4" aria-label="Main">
         <Link href="/" className="text-xl font-medium tracking-tight">bondengine</Link>
@@ -109,7 +111,7 @@ export default function PricingApp() {
           </AnimatePresence>
 
           {data ? (
-            <motion.div animate={{ opacity: error || busy ? 0.55 : 1 }} transition={{ duration: 0.2 }}
+            <motion.div animate={{ opacity: error || busy ? 0.55 : 1 }} transition={{ duration: 0.15, ease: "easeOut" }}
               className="flex flex-col gap-5">
               <Metrics data={data} />
               <Charts data={data} />
@@ -125,6 +127,7 @@ export default function PricingApp() {
         drawing only; tooltips and the table show the engine&apos;s exact values.
       </footer>
     </main>
+    </MotionConfig>
   );
 }
 

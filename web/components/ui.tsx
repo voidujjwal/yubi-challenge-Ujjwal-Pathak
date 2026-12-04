@@ -39,7 +39,7 @@ export function Field({ label, hint, children }: { label: string; hint?: string;
 }
 
 const control =
-  "w-full rounded-lg border border-line bg-surface-2 px-3 py-2 text-sm text-ink outline-none transition " +
+  "w-full rounded-lg border border-line bg-surface-2 px-3 py-2 text-sm text-ink outline-none transition-[border-color,box-shadow] duration-150 " +
   "focus:border-accent focus:ring-2 focus:ring-accent/25 aria-[invalid=true]:border-critical";
 
 export function TextInput(props: React.InputHTMLAttributes<HTMLInputElement>) {
@@ -69,7 +69,8 @@ export function Segmented<T extends string>({ id, value, options, onChange }: {
           key={o.value}
           type="button"
           onClick={() => onChange(o.value)}
-          className={`relative z-10 rounded-lg px-3 py-1.5 text-sm transition-colors ${value === o.value ? "text-accent-ink" : "text-ink-2 hover:text-ink"}`}
+          aria-pressed={value === o.value}
+          className={`relative z-10 rounded-lg px-3 py-1.5 text-sm transition-[color,scale] duration-150 ease-[var(--ease-out)] active:scale-[0.97] ${value === o.value ? "text-accent-ink" : "text-ink-2 hover:text-ink"}`}
         >
           {value === o.value && (
             <motion.span layoutId={`seg-${id}`} transition={spring}

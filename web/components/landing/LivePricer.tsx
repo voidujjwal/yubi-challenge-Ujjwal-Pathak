@@ -5,9 +5,11 @@
 // classes but carries no data-ui attribute, so the kit's scripts never animate or rewrite it.
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { MotionConfig, motion } from "motion/react";
 import { price } from "@/lib/api";
 import { plain, rateToPercent, shiftPoint } from "@/lib/decimal";
 import type { EngineError, FormState, PriceResponse } from "@/lib/types";
+import { CopyValue, Value } from "../motion";
 import { LANDING_BONDS } from "./bonds";
 
 const BP_RANGE = 300;          // the slider runs +/- 300bp around the quoted yield
@@ -78,6 +80,7 @@ export default function LivePricer() {
   const r = state.kind === "ok" ? state.data.result : null;
 
   return (
+    <MotionConfig reducedMotion="user">
     <div className="ui app fill" aria-label="bondengine pricing a bond live">
       <div className="app__pane app__pane--list">
         <div className="ui ui-panel ui-win">
@@ -93,6 +96,11 @@ export default function LivePricer() {
                 {LANDING_BONDS.map((b, i) => (
                   <li key={b.id} className={`ui-win__row lp-row${i === picked ? " is-picked" : ""}`}>
                     <button type="button" onClick={() => pick(i)} aria-pressed={i === picked}>
+                      {i === picked && (
+                        // the picked-row highlight slides to the new row: it shows where the open bond came from
+                        <motion.span layoutId="lp-pick" className="lp-row__pick" aria-hidden="true"
+                          transition={{ type: "spring", duration: 0.35, bounce: 0 }} />
+                      )}
                       <span className="ui-win__who">{b.name}</span>
                       <span className="ui-win__sub">{b.note}</span>
                       <span className={`ui-win__st${i === picked ? " is-you" : ""}`}>
@@ -123,14 +131,21 @@ export default function LivePricer() {
         {state.kind === "error" ? (
           <p className="lp-error">{state.error.message}</p>
         ) : (
-          <dl className={`lp-tiles${state.kind === "loading" ? " is-busy" : ""}`}>
-            <div><dt>Clean price</dt><dd>{r ? trim(r.clean_price, 10) : "…"}</dd></div>
-            <div><dt>Dirty price</dt><dd>{r ? trim(r.dirty_price, 10) : "…"}</dd></div>
-            <div><dt>Yield</dt><dd>{r ? pct(r.ytm, 6) : "…"}</dd></div>
-            <div><dt>Modified duration</dt><dd>{r ? trim(r.modified_duration, 6) : "…"}</dd></div>
-            <div><dt>Convexity</dt><dd>{r ? trim(r.convexity, 6) : "…"}</dd></div>
-            <div><dt>DV01 per 100</dt><dd>{r ? trim(r.dv01, 8) : "…"}</dd></div>
-          </dl>
+          <div className={`lp-tiles${state.kind === "loading" ? " is-busy" : ""}`}>
+            {([
+              ["Clean price", r?.clean_price, (t: string) => trim(t, 10)],
+              ["Dirty price", r?.dirty_price, (t: string) => trim(t, 10)],
+              ["Yield", r?.ytm, (t: string) => pct(t, 6)],
+              ["Modified duration", r?.modified_duration, (t: string) => trim(t, 6)],
+              ["Convexity", r?.convexity, (t: string) => trim(t, 6)],
+              ["DV01 per 100", r?.dv01, (t: string) => trim(t, 8)],
+            ] as const).map(([label, exact, show]) => (
+              <CopyValue key={label} label={label} text={exact ? show(exact) : ""} className="lp-tile">
+                {/* a new bond swaps each figure with a short slide; while the slider drags they follow the hand */}
+                <span className="lp-tile__val">{exact ? <Value text={show(exact)} still={bp !== null} /> : "…"}</span>
+              </CopyValue>
+            ))}
+          </div>
         )}
 
         <div className="lp-slider">
@@ -144,6 +159,7 @@ export default function LivePricer() {
         {state.kind === "ok" && <Curve data={state.data} />}
       </div>
     </div>
+    </MotionConfig>
   );
 }
 
