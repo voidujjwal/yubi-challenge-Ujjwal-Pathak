@@ -1,0 +1,282 @@
+# bondengine: a deterministic fixed-rate bond pricing engine
+
+Yubi Engineering Campus Challenge, Problem Statement 1. Python 3.12, **standard library only at
+run time**, `Decimal` arithmetic with an explicit context. QuantLib is used only in tests, as an
+independent oracle.
+
+## Quick start
+
+```bash
+make install   # uv sync --frozen: Python 3.12.15 venv, pinned test tools from uv.lock
+make test      # 208 tests: golden, QuantLib cross-check, Hypothesis, edge, adversarial
+make run       # end-to-end demo on sample data + a seeded 10,000-bond market (~3 s)
+make bench     # 100,000-bond benchmark -> out/bench_results.{md,json}
+```
+
+Without uv or make, use Docker (base images pinned by digest, dependencies from `uv.lock`):
+
+```bash
+docker build -t yubi-bondengine .
+docker run --rm yubi-bondengine                                  # the demo (`make run`)
+docker run --rm yubi-bondengine pytest                           # the test suite
+docker run --rm yubi-bondengine python -m bondengine bench       # the benchmark
+```
+
+## Command line
+
+`python -m bondengine <command>` (or `uv run --frozen python -m bondengine ...`):
+
+| command | what it does |
+|---|---|
+| `price --bonds B.csv --quotes Q.csv [--out out/results.csv] [--elasticity -1.5 \| --fit-elasticity orders.csv] [--workers N] [--no-cache]` | price every quote, write one result row per quote, in input order |
+| `generate --n 1000 --seed 42 [--types K] [--out-dir out/generated]` | new random bonds and quotes from a seed (out-of-sample data, no hard-coded answers) |
+| `elasticity --orders orders.csv` | fit the price elasticity of demand E with a 95% interval |
+| `demo [--n 10000 --seed 42]` | elasticity fit, then sample pricing, then a fresh generated market |
+| `bench [--n 100000 --seed 12345 --workers W]` | throughput and latency benchmark |
+
+**Bonds CSV**: `bond_id, face, coupon_rate, issue_date, maturity_date, frequency (1/2/4/12),
+day_count (ACT_360 | ACT_365F | THIRTY_360_US | ACT_ACT_ISMA), business_day_convention
+(UNADJUSTED | FOLLOWING | MODIFIED_FOLLOWING | PRECEDING | MODIFIED_PRECEDING), calendar
+(SAMPLE | WEEKENDS_ONLY), end_of_month, first_coupon_date (optional), coupon_rule
+(ACCRUAL_FRACTION | FIXED_PER_PERIOD)`. Rates are decimals (`0.05` = 5%).
+
+**Quotes CSV**: `bond_id, settlement_date, quote_type (YIELD | CLEAN_PRICE), value`.
+
+**Results CSV**: the quote, `status` (`OK` or the error class), ytm, clean, dirty, accrued (per 100
+and for the face), Macaulay and modified duration, convexity, DV01 (per 100 and for the position),
+`qty_change_pct_per_bp`, `linear_valid_bp`, solver iterations, error message. A bad row never stops
+a batch: it becomes an error row with a typed error (`InvalidDateError`, `InvalidBondSpecError`,
+`SettlementError`, `UnknownConventionError`, `UnknownBondError`, `InvalidMarketDataError`,
+`NoYieldSolutionError`, `YieldNotConvergedError`, all subclasses of `BondEngineError`).
+
+Holiday calendars are in `data/holidays.json` (fixed annual dates plus one-off dates).
+
+## Conventions (the specification)
+
+**Day counts.** ACT/360, ACT/365F, 30/360 US (SIA rules in order: both last-of-Feb → D2 = 30;
+D1 last-of-Feb → D1 = 30; D2 = 31 and D1 ≥ 30 → D2 = 30; D1 = 31 → D1 = 30), ACT/ACT ISMA
+(days / (f × days in the quasi-coupon period), summed over quasi periods for stubs).
+
+**Schedule.** Generated backward from maturity; each date is computed directly from maturity
+(`maturity − k × tenor`), so day-of-month never drifts. Short front stub by default; a long stub
+by giving `first_coupon_date`, which must lie on the grid. End-of-month rule only when the
+maturity is a month-end and `end_of_month` is true. **Accrual uses unadjusted dates; payment
+dates are adjusted** by the business-day convention and calendar.
+
+**Coupon amount** (per bond, `coupon_rule`):
+- `ACCRUAL_FRACTION` (default): coupon = 100 × rate × day-count fraction of the period.
+- `FIXED_PER_PERIOD`: coupon = 100 × rate / f; a stub gets that amount prorated by the bond's day
+  count within each quasi-coupon period.
+
+**Price** (street / ICMA convention, per 100 face):
+
+```
+Dirty = Σ CF_k · v^(w + k − 1),   v = 1 / (1 + y/f),   w = DSC / E
+Clean = Dirty − Accrued            (each rounded to 1e-10 first, so clean + accrued = dirty exactly)
+```
+
+E = days in the current coupon period, A = days accrued, both in the bond's day count, and
+**DSC = E − A**. For ACT day counts this equals the days to the next coupon. For 30/360 it can
+differ by a day when a date is the 31st or end of February: counting 15 Apr → 31 Aug directly
+gives 136, but E − A = 180 − 45 = 135. We use E − A, as QuantLib does, so that w = 1 − accrued
+fraction always holds; golden bond G4 pins this. Discounting is to unadjusted coupon dates, and
+a coupon still belongs to the buyer while its coupon date is after settlement.
+
+**Yield to maturity.** The solver works in float: safeguarded Newton inside a bracket, with
+bisection when a Newton step leaves it. Max 100 iterations, step tolerance 1e-13, search range
+1 + y/f > 1e-12 up to y = 1e4. The answer is accepted in Decimal: ytm rounded to 1e-12 is
+re-priced, and the residual must be ≤ 1e-8 per 100, else `YieldNotConvergedError`. A price no
+yield can reach raises `NoYieldSolutionError`. Price is strictly decreasing in y for positive
+flows, so the root is unique.
+
+**Risk** (t = periods to each flow, P = dirty):
+
+```
+Macaulay  = Σ (t/f) · PV_t / P          Modified = Macaulay / (1 + y/f)
+Convexity = Σ t(t+1) · PV_t / (f² (1 + y/f)² P)
+DV01      = Modified · P · 0.0001       (first order, per 100; position DV01 = × face/100)
+```
+
+## Elasticity model
+
+E is the **price elasticity of demand**: E = %ΔQ / %ΔP. A yield move changes price by
+%ΔP ≈ −D_mod · Δy, so the expected change in quantity demanded is
+
+```
+%ΔQ ≈ E · (−D_mod · Δy)      ->  qty_change_pct_per_bp = −E · D_mod · 0.01
+```
+
+With E = −1.5 and D_mod = 7, a +1bp move gives %ΔP = −0.07% and %ΔQ = +0.105%. In words: as yield
+rises the bond gets cheaper, so more is demanded.
+
+**Where the linear rule holds.** The price change has a convexity term:
+%ΔP ≈ −D·Δy + ½C·Δy². The linear term's relative error is C·|Δy| / (2D). We report
+`linear_valid_bp = 0.1 · D / C × 10,000`, the largest move (in bp) where that error is ≤ 5%.
+For a 10-year 5% bond priced at par (D = 7.79, C = 73.6) this is ±106bp.
+
+**Where E comes from.** By default E = −1.5. `--elasticity` sets it, and `--fit-elasticity`
+estimates it by least squares on ln Q = a + E ln P from an order file. The sample orders are
+generated with true E = −1.5 and 10% noise, and the fit gives −1.428 (s.e. 0.077).
+
+## Numerics: Decimal, and exactly where floats are used
+
+Every price, rate, cash flow and analytic is a `Decimal` computed inside `engine_context()`.
+That context uses 34 significant digits, ROUND_HALF_EVEN, and traps InvalidOperation,
+DivisionByZero and Overflow. Outputs are rounded to 1e-10. Floats passed as money or rate inputs
+are rejected (`to_decimal(0.1)` raises), because 0.1 has no exact binary value.
+
+Floats are used only in these places:
+1. **The yield solver's search.** Newton steps run in float for speed. Correctness is still
+   decided in Decimal: the rounded yield must re-price within 1e-8 per 100.
+2. **The generator**, to draw random numbers. Every drawn value is rounded to a fixed number of
+   decimals before it becomes a Decimal input, and clean-price quotes come from a float
+   approximation. The engine always solves the exact yield from whatever quote it gets.
+3. **Benchmark timing.**
+
+Day-count fractions such as 1/365 are correctly rounded to 34 digits, not exact. Because of that,
+fraction additivity is tested to 1e-32.
+
+## Architecture
+
+```
+src/bondengine/
+  errors.py        typed errors (BondEngineError hierarchy)
+  decimal_ctx.py   engine context, to_decimal (rejects floats), quantize
+  dates.py         strict ISO parsing, month arithmetic with end-of-month rule
+  calendar.py      holiday calendars, business-day conventions
+  daycount.py      the four day counts
+  instruments.py   BondSpec (validated, frozen), CouponRule
+  schedule.py      backward schedule, stubs, adjusted payment dates, quasi-coupon dates
+  cashflows.py     coupon amounts, remaining flows, accrued interest
+  pricing.py       dirty/clean/accrued from a yield
+  yield_solver.py  yield from a clean price
+  analytics.py     Macaulay, modified, convexity, DV01
+  elasticity.py    demand response, validity band, E estimator
+  batch.py         quote batches: cash-flow cache, process pool, error rows, input order kept
+  generator.py     seeded random bonds, markets and orders
+  io.py, cli.py    CSV formats and the command line
+  bench.py         benchmark
+```
+
+The pipeline is pure functions: spec → schedule → cash flows (per 100, cached by term sheet) →
+price or yield → risk → demand response. There is no shared mutable state. Worker processes
+each get their own cache, set up by the pool initializer.
+
+## Testing
+
+- **Golden values** (`tests/test_golden.py`): seven bonds worked by hand in the comments (one per
+  day count, both coupon rules, short and long stubs, a zero coupon), plus Microsoft Excel's
+  documented `PRICE` example. Expected values come from an independent exact-fraction
+  calculation, not from the engine.
+- **QuantLib 1.44 cross-check** (`tests/test_quantlib_crosscheck.py`): 3,000 seeded date pairs per
+  day count, plus schedules, coupons, accrued, price, yield and risk on random bonds.
+  Worst-case differences: dirty price 1.1e-11 per 100, yield 5e-13, risk 2.6e-14 relative.
+- **Hypothesis invariants** (`tests/test_properties.py`, `test_analytics.py`, `test_yield_solver.py`):
+  clean + accrued = dirty exactly; price falls as yield rises; par on coupon dates when coupon =
+  yield; accrued is 0 on coupon dates and equals the coupon at period end; price↔yield round
+  trip; modified duration and convexity match numerical derivatives; DV01 matches a 1bp bump.
+- **Edge and adversarial cases**: settlement on a coupon date or one day before maturity,
+  February and 31st rules, negative yields, zero coupons, impossible dates, float inputs,
+  unreachable prices, unknown conventions. Each must raise its typed error.
+
+### Five known differences from QuantLib
+
+We investigated each against the convention's definition, and each is pinned by a test.
+
+1. **Discount dates.** QuantLib discounts to adjusted payment dates. We discount to unadjusted
+   coupon dates (street convention: a holiday roll does not change the price). Price checks
+   therefore use unadjusted bonds.
+2. **Coupon entitlement.** QuantLib drops a coupon once its *payment* date ≤ settlement. We use
+   the *coupon* date. They differ only when PRECEDING moves a payment earlier and settlement
+   falls in between. QuantLib then reports 0 accrued; we keep the coupon and charge accrued
+   for 180 of 182 days (pinned by a test).
+3. **ActualActual(ISMA, schedule)** returns a wrong fraction for a single-period schedule
+   (0.3608 instead of 153/362 = 0.4227). This is a QuantLib limitation; the test passes the
+   reference period explicitly instead.
+4. **Stub reference period.** QuantLib takes first coupon − one tenor. We take the bond's own
+   grid date (the ICMA quasi-coupon date). They differ only when the grid day was clamped
+   (maturity on the 29th–31st without the end-of-month rule).
+5. **DV01.** QuantLib's `basisPointValue` is second order (−D·P·bp + ½C·P·bp²) and has the opposite
+   sign. Ours is first order, as specified. They agree to 4e-14 once the convexity term is
+   removed.
+
+## Performance
+
+`make bench` generates 100,000 bonds (seed 12345, 5,000 distinct term sheets). Latency is
+measured single-process per call, with cash flows already built.
+
+**Apple M1 (4 performance + 4 efficiency cores), macOS 15.6.1, Python 3.12.15, not Docker**
+
+| operation | bonds/s | p50 µs | p95 µs | p99 µs |
+|---|---:|---:|---:|---:|
+| price from yield | 15,252 | 56 | 131 | 165 |
+| yield from clean price | 4,336 | 174 | 661 | 901 |
+
+**Same machine in Docker** (Linux 6.10 aarch64 VM, 8 vCPU, Python 3.12.15; the report says only
+"aarch64" because ARM Linux exposes no CPU model name)
+
+| operation | bonds/s | p50 µs | p95 µs | p99 µs |
+|---|---:|---:|---:|---:|
+| price from yield | 13,486 | 59 | 144 | 237 |
+| yield from clean price | 4,247 | 179 | 664 | 904 |
+
+Measured speed-ups for full analytics rows (price or yield, plus risk and demand):
+
+| change | before /s | after /s | speed-up |
+|---|---:|---:|---:|
+| cash-flow cache off → on (20k rows, 1 process, macOS) | 1,698 | 2,763 | 1.63x |
+| pool chunks in input order → grouped by term sheet (100k rows, 8 workers, macOS) | — | — | 1.34x → 2.33x over serial |
+| process pool 1 → 8 workers (100k rows, macOS, spawn) | 3,612 | 8,862 | 2.45x |
+| process pool 1 → 8 workers (100k rows, Docker/Linux, fork) | 3,201 | 9,777 | 3.05x |
+
+The pool scales sub-linearly on the M1. Profiling at 40k rows showed why:
+- Total worker CPU rises from 10.9s with 1 worker to 17.1s with 4 and 30.0s with 8. Half the
+  cores are efficiency cores, and each worker has its own cache.
+- Process start-up costs about 0.27s per worker under macOS spawn.
+- Pickling results is minor (0.3–0.5s).
+
+## Not done, and limits
+
+- **Zero curve.** Deferred by decision. Pricing uses one yield per bond; a curve would plug in
+  where `price_flows` discounts.
+- **Fixed-rate bulleted bonds only**: no floaters, calls, sinking funds or ex-dividend periods.
+- **What breaks at 10x (1M rows):** memory. The batch keeps every result row before writing.
+  At 100k rows (measured) that is 152 MB of rows, a 343 MB peak and 701 MB max RSS, so 1M rows
+  needs about 7 GB. The fix is to stream chunks to the CSV writer. Throughput scales with
+  cores; one process is about 3,600 full rows/s.
+
+## AI assistance audit log
+
+All code was written with **Claude Code (Claude Opus 5.5)** under my direction. I set the
+specification and made every convention decision: DSC = E − A, the coupon rules,
+elasticity option B, and deferring the zero curve. I asked for every AI mistake to be recorded,
+and these are the real ones, with diagnosis and fix:
+
+| # | what the AI got wrong | how it was found | fix |
+|---|---|---|---|
+| 1 | Hypothesis `@given(strategy)` passed positionally bound to the wrong parameter | tests errored | keyword binding |
+| 2 | first `build_schedule` draft had a no-op conditional (`j = X if cond else X`) and a docstring cut off mid-sentence | reading it before running | rewritten |
+| 3 | QuantLib day-count tolerance absolute 1e-15 | failed at 36-year spans (float error ~7e-15) | relative tolerance; worst observed 1.9e-16 |
+| 4 | docstring claimed day-count fractions were "exact" | additivity test: 1/365 + 1/365 ≠ 2/365 in the 34th digit | docstring corrected, tolerance 1e-32 |
+| 5 | assumed month addition round-trips | Hypothesis: Nov 29 + 3M = Feb 28, back = Nov 28 → 1-day stub | test bonds built backward from maturity |
+| 6 | wrong hand bound in the one-day-to-maturity test | test failed against a correct engine | assert the exact formula |
+| 7 | assumed 30/360 days ≤ 28 avoid February effects | Feb 28 is last-of-Feb | ≤ 27 |
+| 8 | QuantLib test calendar only populated from 1990 | mismatches on older dates | 1950–2150 |
+| 9 | exact `==` on 34-digit Decimals in tests (several times) | 34th-digit failures | compare after quantize |
+| 10 | "unreachable low price" test used clean 1e-30, but dirty = clean + accrued is reachable | test failed | used a clean price below −accrued |
+| 11 | fixed DV01 bump tolerance | failed for long durations | scales as (D+1)²·bp² |
+| 12 | Decimal arithmetic in tests outside `engine_context()` (28 digits) | `x <= x + 1e-30` was False | moved into the context |
+| 13 | **engine bug**: `Decimal(0).ln()` returns −Infinity without raising | adversarial test on the elasticity fit | explicit positive-input check |
+| 14 | **engine bug**: identical prices left sxx ≈ 1e-66, not 0, so the fit "succeeded" | adversarial test | check for ≥ 2 distinct prices |
+| 15 | generator docstring claimed byte-identical output across platforms | review (libm differences) | documented the precise limit |
+| 16 | **engine bug**: position accrued rounded per 100 before scaling by face | 181.1333333300 instead of …33333 | scale the unrounded value, round once |
+| 17 | **engine bug**: a clean-price quote came back re-priced (116.5265999999) | batch test | echo the quoted clean exactly; dirty = clean + accrued |
+| 18 | imports placed mid-file | review | moved to top |
+| 19 | **design flaw**: pool chunks cut in input order, so every worker rebuilt nearly every schedule; 8 workers gave 0.63x at 5k rows | benchmark, then profiling | group chunks by term sheet: 1.34x → 2.33x at 100k |
+| 20 | first Dockerfile ran `uv run`, which rebuilt the project at container start | build/run log | run the venv's Python directly |
+| 21 | profiling script piped through stdin failed under macOS `spawn` | the run failed | script file with a `__main__` guard |
+| 22 | first drafts of this README and SUBMISSION.md misdescribed item 2, quoted a 360 MB memory figure nobody had measured, and claimed Decimal is "about 10x slower" than float, also unmeasured | checked every claim against the transcript and a measurement before committing | corrected; memory now measured (152 MB rows / 701 MB RSS at 100k); the 10x claim removed |
+
+Times the engine was right and the AI's expectation was wrong, kept as investigations:
+- With 30/360 and zero time to payment, the price is flat in that period.
+- The five QuantLib differences above.
