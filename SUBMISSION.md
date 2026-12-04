@@ -23,7 +23,8 @@ Pure standard-library modules: spec → schedule → cash flows → price/yield 
   re-price in Decimal within 1e-8.
 - **Schedules:** backward, each date computed from maturity. Accrual on unadjusted dates,
   payment on adjusted dates. w = (E − A)/E.
-- **Speed:** cash flows cached by term sheet; a process pool takes chunks grouped by term sheet.
+- **Speed:** cached cash flows per term sheet and one settled view, so a quote discounts
+  once. Pool chunks, grouped by term sheet, carry only their specs and return compact rows.
 
 ## 5. Invariants, Concurrency & Edge Conditions
 - **Invariants (Hypothesis):** clean + accrued = dirty exactly; price strictly falls with yield
@@ -44,26 +45,25 @@ Pure standard-library modules: spec → schedule → cash flows → price/yield 
 
 | | bonds/s | p50 | p95 | p99 (µs) |
 |---|---:|---:|---:|---:|
-| price from yield | 15,252 | 56 | 131 | 165 |
-| yield from price | 4,336 | 174 | 661 | 901 |
+| price from yield | 15,364 | 56 | 125 | 159 |
+| yield from price | 6,654 | 108 | 465 | 652 |
 
-Docker, same Mac (Linux aarch64, 8 vCPU): 13,486/s and 4,247/s. Before → after (full rows):
-cash-flow cache 1.63x; grouping chunks by term sheet lifted the 8-worker speed-up from 1.34x to
-2.33x; 1 → 8 workers 2.45x on macOS (spawn), 3.05x on Linux (fork).
+Docker, same Mac (Linux aarch64, 8 vCPU): 14,007/s and 5,747/s. Full rows: 8,150/s (one
+process), 24,803/s (8 workers). Versus the previous commit, same day, byte-identical outputs:
+2.4x and 3.0x on macOS, 2.3x and 2.2x in Docker.
 
 ## 7. Trade-Off Analysis & Scalability Limits
 - **Decimal over float:** slower, but reproducible digits and exact identities.
-- **Processes over threads:** Decimal holds the GIL; cost is start-up (~0.27s/worker under
-  spawn) and a cache per worker. Scaling flattens near 4 workers on the M1: efficiency cores
-  and cache rebuilds raise total CPU from 10.9s to 30.0s at 8 workers.
-- **At 10x (1M rows), memory breaks first:** results are held before writing (701 MB RSS
-  measured at 100k → ~7 GB). Fix: stream chunks to the writer. Time stays linear (~100s at
-  the measured 8-worker Linux rate).
+- **Processes over threads:** Decimal holds the GIL; the cost is transport. Shipping the bond
+  table to every worker capped 8 workers at 1.47x serial; per-chunk specs and compact rows give 3.0x.
+- **At 10x (1M rows), memory breaks first:** results are held before writing (~800 MB RSS
+  measured at 100k → ~8 GB). Fix: stream chunks to the writer. Time stays linear (~40 s at
+  24,000 rows/s).
 - **Deferred:** the zero curve; one yield per bond.
 
 ## 8. AI Assistance Audit Log
 Tool: Claude Code (Claude Opus 5.5), writing code to my specification; every convention
-(DSC = E − A, coupon rules, elasticity option B, deferring the curve) was my decision. All 27
+(DSC = E − A, coupon rules, elasticity option B, deferring the curve) was my decision. All 31
 recorded AI mistakes are in the README. Key ones:
 - **Wrong money:** position accrued was rounded per 100 before scaling, giving 181.1333333300
   instead of 181.1333333333 (a 1e-10 rounding × 10,000). Fix: scale unrounded, round once.
@@ -71,7 +71,8 @@ recorded AI mistakes are in the README. Key ones:
   `Decimal(0).ln()` returns −Infinity without raising. Fix: explicit input checks.
 - **Crash:** `price_quote` caught only engine errors, so a 1e400 coupon's `InvalidOperation`
   killed a whole batch (now contained).
-- **Design flaw:** pool chunks cut in input order made every worker rebuild every schedule; 8
-  workers ran slower than 1 at 5k rows. Found by profiling; fixed by grouping by term sheet.
-- **Its own documentation:** the first README draft misdescribed an earlier mistake and quoted
-  an unmeasured memory figure. Caught by checking against the transcript and measuring.
+- **Precision leak:** while optimising, it moved one line outside the Decimal context, so
+  the final cash flow was rounded at 28 digits, not 34. Tests passed; a byte-for-byte
+  comparison with the old code caught it (a DV01 changed at the 10th decimal).
+- **Design flaws:** pool chunks in input order made every worker rebuild every schedule, and
+  the bond table was pickled once per worker (missed by its first diagnosis).

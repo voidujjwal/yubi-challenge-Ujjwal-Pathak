@@ -8,7 +8,7 @@ independent oracle.
 
 ```bash
 make install   # uv sync --frozen: Python 3.12.15 venv, pinned test tools from uv.lock
-make test      # 232 tests: golden, QuantLib cross-check, Hypothesis, edge, adversarial, hostile
+make test      # 243 tests: golden, QuantLib cross-check, Hypothesis, edge, adversarial, hostile
 make run       # end-to-end demo: sample data, hostile data, a seeded 10,000-bond market (~2 s)
 make bench     # 100,000-bond benchmark -> out/bench_results.{md,json}
 ```
@@ -177,19 +177,35 @@ src/bondengine/
   instruments.py   BondSpec (validated, frozen), CouponRule
   schedule.py      backward schedule, stubs, adjusted payment dates, quasi-coupon dates
   cashflows.py     coupon amounts, remaining flows, accrued interest
-  pricing.py       dirty/clean/accrued from a yield
+  pricing.py       SettledFlows (the yield-independent part), dirty/clean/accrued from a yield
   yield_solver.py  yield from a clean price
   analytics.py     Macaulay, modified, convexity, DV01
   elasticity.py    demand response, validity band, E estimator
-  batch.py         quote batches: cash-flow cache, process pool, error rows, input order kept
+  batch.py         quote batches: caches, grouping, process pool, error rows, input order kept
   generator.py     seeded random bonds, markets and orders
   io.py, cli.py    CSV formats and the command line
   bench.py         benchmark
 ```
 
 The pipeline is pure functions: spec → schedule → cash flows (per 100, cached by term sheet) →
-price or yield → risk → demand response. There is no shared mutable state. Worker processes
-each get their own cache, set up by the pool initializer.
+settled view → price or yield → risk → demand response. The only mutable state is caches,
+and each holds a pure function of its key, so a cache can only skip work, never change a
+digit:
+
+- **Term sheet → cash flows.** The economic terms are every field except `bond_id` and
+  `face`, so positions in the same issue share one schedule.
+- **One `SettledFlows` slot per cache**, for the (term sheet, settlement) in progress. It
+  holds everything that depends on the date but not the yield: remaining amounts, times, `w`
+  and accrued. Rows arrive grouped, so one slot hits as often as one per term sheet would,
+  and memory stays at one view.
+- **`SettledFlows` → present values of the last yield.** The solver's Decimal check, the
+  price and the risk measures of one quote share one discounting pass. Before, a YIELD quote
+  took two passes and a CLEAN_PRICE quote three.
+
+Quotes are processed grouped by (term sheet, settlement), so these caches hit even when dates
+are mixed. Rows still come back in input order. Worker processes each get their own caches.
+Each chunk of quotes carries only the specs it names, and rows come back as one string of
+their Decimal fields. `str` → `Decimal` is exact, keeping digits, exponent and sign.
 
 ## Testing
 
@@ -209,6 +225,14 @@ each get their own cache, set up by the pool initializer.
   unreachable prices, unknown conventions. Each must raise its typed error.
 - **Hostile dataset** (`tests/test_hostile.py`): every row gets its stated class and code with 1
   and 3 workers, and the results file is byte-identical across worker counts and cache settings.
+- **Caches and pool** (`tests/test_batch.py`):
+  - Quotes at mixed settlement dates (before issue, at and after maturity, impossible,
+    malformed) and bad values are priced with the cache on and off and with 1 and 3 workers.
+    The rows must match by `repr`, so digits and exponents must agree, not just values.
+  - The settled view is rebuilt whenever the term sheet or the date changes.
+  - Pool wire rows round-trip `-0`, `1E+2`, `0E-10` and a 34-digit value.
+  - No result depends on the caller's Decimal context: everything is re-priced at 5 digits,
+    rounding down, and must still match.
 
 ### Six known differences from QuantLib
 
@@ -249,31 +273,70 @@ measured single-process per call, with cash flows already built.
 
 | operation | bonds/s | p50 µs | p95 µs | p99 µs |
 |---|---:|---:|---:|---:|
-| price from yield | 15,252 | 56 | 131 | 165 |
-| yield from clean price | 4,336 | 174 | 661 | 901 |
+| price from yield | 15,364 | 56 | 125 | 159 |
+| yield from clean price | 6,654 | 108 | 465 | 652 |
 
 **Same machine in Docker** (Linux 6.10 aarch64 VM, 8 vCPU, Python 3.12.15; the report says only
 "aarch64" because ARM Linux exposes no CPU model name)
 
 | operation | bonds/s | p50 µs | p95 µs | p99 µs |
 |---|---:|---:|---:|---:|
-| price from yield | 13,486 | 59 | 144 | 237 |
-| yield from clean price | 4,247 | 179 | 664 | 904 |
+| price from yield | 14,007 | 61 | 137 | 180 |
+| yield from clean price | 5,747 | 125 | 529 | 757 |
 
-Measured speed-ups for full analytics rows (price or yield, plus risk and demand):
+Full analytics rows (price or yield, plus risk and demand), same runs:
 
 | change | before /s | after /s | speed-up |
 |---|---:|---:|---:|
-| cash-flow cache off → on (20k rows, 1 process, macOS) | 1,698 | 2,763 | 1.63x |
-| pool chunks in input order → grouped by term sheet (100k rows, 8 workers, macOS) | — | — | 1.34x → 2.33x over serial |
-| process pool 1 → 8 workers (100k rows, macOS, spawn) | 3,612 | 8,862 | 2.45x |
-| process pool 1 → 8 workers (100k rows, Docker/Linux, fork) | 3,201 | 9,777 | 3.05x |
+| cash-flow cache off → on (20k rows, 1 process, macOS) | 2,541 | 4,944 | 1.95x |
+| process pool 1 → 8 workers (100k rows, macOS, spawn) | 8,150 | 24,803 | 3.04x |
+| process pool 1 → 8 workers (100k rows, Docker/Linux, fork) | 7,010 | 18,781 | 2.68x |
 
-The pool scales sub-linearly on the M1. Profiling at 40k rows showed why:
-- Total worker CPU rises from 10.9s with 1 worker to 17.1s with 4 and 30.0s with 8. Half the
-  cores are efficiency cores, and each worker has its own cache.
-- Process start-up costs about 0.27s per worker under macOS spawn.
-- Pickling results is minor (0.3–0.5s).
+### Throughput pass: before and after, same outputs
+
+Before is commit `1841fcf`, benchmarked back-to-back with the new code on the same day. Every
+output is byte-identical: ten files covering the `make run` outputs, the 100k bench rows (cache
+on, cache off, 8 workers), the core-API prices, yields, iteration counts and residuals, and
+35,116 quotes at random settlement dates priced serial, uncached and with 3 workers.
+
+| full rows/s unless stated | before | after | speed-up |
+|---|---:|---:|---:|
+| yield from clean price (core API, macOS) | 3,730 | 6,477 | 1.74x |
+| 1 process (macOS) | 3,525 | 8,351 | 2.37x |
+| 8 workers (macOS, spawn) | 7,952 | 23,591 | 2.97x |
+| 1 process (Docker, fork) | 3,108 | 7,010 | 2.26x |
+| 8 workers (Docker, fork) | 8,476 | 18,781 | 2.22x |
+| `make run`, end to end (macOS) | 1.9–2.1 s | 1.0–1.1 s | about 2x |
+
+Price from yield is unchanged within run-to-run noise: 13,908/s before vs 15,015/s after in
+these runs, and the old code has reached 15,475/s. Docker varies more: another run of the new
+code gave 13,123/s at 8 workers.
+
+**Where the time went, and what changed**:
+- **Repeated discounting.** A CLEAN_PRICE row discounted every cash flow three times (solver
+  check, price, risk) and a YIELD row twice. Now each discounts once (`SettledFlows`, see
+  Architecture).
+- **The solver.** It re-derived its float terms on every Newton step. They are now built once
+  per settled view, as bit-identical floats.
+- **The pool.** The bottleneck was transport, not compute; the ablation is below.
+- **Small exact savings.** The schedule computes each grid date once, `quantize` skips a
+  context switch, and per-flow times are built only when needed.
+
+The one cost left that cannot be cut without changing digits is the fractional power `v**w`
+at 34 digits. At about 30 µs, it is roughly 40% of a serial row.
+
+**The pool, measured by ablation** (100k rows, 8 workers, macOS):
+
+| design | wall |
+|---|---:|
+| before: whole bond table to every worker, rows returned as pickled objects | 8.44 s |
+| each chunk carries only the specs it names | 5.64 s |
+| rows returned as one string of Decimal fields | 8.14 s |
+| both | 4.26 s |
+
+The parent pickled the 9.3 MB bond table once per worker before any work began. The earlier
+explanation in this README (efficiency cores, start-up, cache rebuilds) was incomplete; see
+audit item 29. Turning GC off in the parent changed nothing (4.23 s).
 
 ## Not done, and limits
 
@@ -281,9 +344,11 @@ The pool scales sub-linearly on the M1. Profiling at 40k rows showed why:
   where `price_flows` discounts.
 - **Fixed-rate bulleted bonds only**: no floaters, calls, sinking funds or ex-dividend periods.
 - **What breaks at 10x (1M rows):** memory. The batch keeps every result row before writing.
-  At 100k rows (measured) that is 152 MB of rows, a 343 MB peak and 701 MB max RSS, so 1M rows
-  needs about 7 GB. The fix is to stream chunks to the CSV writer. Throughput scales with
-  cores; one process is about 3,600 full rows/s.
+  At 100k rows (measured) that is 149 MB of rows, a 342 MB traced peak, and 790–805 MB max
+  RSS. The pre-pass code measured 663–669 MB RSS the same day with the same traced peak;
+  short-lived per-group objects most likely fragment the allocator. So 1M rows needs about
+  8 GB. The fix is to stream chunks to the CSV writer. Time stays linear: one process does
+  about 8,000 full rows/s, and 8 workers about 24,000/s on the M1.
 
 ## AI assistance audit log
 
@@ -321,6 +386,10 @@ and these are the real ones, with diagnosis and fix:
 | 25 | **spec gap**: no market range, so yield 1e6 → clean −1.06 and clean 0 → 1,011% yield were "OK", and clean 1e9 got the wrong error class | independent review | `limits.py` market range; clean 1e9 is now `NoYieldSolutionError` |
 | 26 | the new market-range property test used `replace` without importing it | the test failed with `NameError` | import added |
 | 27 | the first before/after output comparison ran the old code with default E = −1.5 against `make run` output (fitted E = −1.428), so every row looked changed | the differing column was exactly the elasticity ratio | re-ran with the same command: all values identical; only `solver_iterations` fell on ~2.5% of price quotes |
+| 28 | the byte-for-byte comparison script for the throughput pass started a 3-worker pool with no `__main__` guard: a repeat of item 21 | the run hung | stopped it; `main()` with a guard |
+| 29 | the earlier pool analysis (this README, SUBMISSION §7) blamed sub-linear scaling on efficiency cores, start-up and cache rebuilds, and called result pickling minor. It missed the main cost: the parent pickled the whole 9.3 MB bond table once per worker before any work began | ablation in the throughput pass: that change alone took 8 workers from 8.44 s to 5.64 s | each chunk carries only its specs; analysis rewritten from measurements |
+| 30 | small slips while writing the throughput pass: a sliced generator expression (`TypeError` at import), test error codes guessed (`MALFORMED_NUMBER`) instead of the engine's real ones, and a test floor (25% priced rows) the data did not meet | re-reading the diff before running; checking the codes against the source; the first test run | list; the real codes; a 10% floor, set after printing the per-code row counts |
+| 31 | **precision leak**: while making `times` lazy, the AI moved `amounts = tuple(cf.amount …)` out of the `engine_context()` block. `CashFlow.amount` is a property that adds, so the final flow was rounded at Python's default 28 digits instead of 34 | the byte-for-byte comparison: 4 of 10 files differed, residuals in the 17th digit and one DV01 at the 10th decimal (…938 → …937); all 240 tests then in the suite still passed | line moved back; new test prices everything under a caller context of 5 digits rounding down, and fails on the leaky version |
 
 Times the engine was right and the AI's expectation was wrong, kept as investigations:
 - With 30/360 and zero time to payment, the price is flat in that period.
