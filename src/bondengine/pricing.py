@@ -21,9 +21,12 @@ clean + accrued == dirty holds bit for bit.
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal, InvalidOperation
+from functools import cached_property
+from itertools import accumulate, repeat
+from operator import mul
 
 from .calendar import HolidayCalendar
-from .cashflows import accrued_interest, cash_flows, check_settlement, quasi_periods, remaining_flows
+from .cashflows import accrued_in_period, cash_flows, check_settlement, quasi_periods, remaining_flows
 from .decimal_ctx import engine_context, quantize
 from .errors import InvalidMarketDataError
 from .instruments import BondSpec
@@ -67,38 +70,115 @@ def periods_to_next_coupon(spec: BondSpec, settlement: date, period) -> Decimal:
                 - quasi_periods(spec, period.accrual_start, settlement, period))
 
 
+ZERO = Decimal(0)
+
+
+class SettledFlows:
+    """A bond at one settlement date: everything pricing needs that does NOT depend on the
+    yield. Built once per (term sheet, settlement) and shared by every quote on it (batch.py
+    caches it), so a quote pays only for discounting.
+
+        amounts   coupon + principal per remaining flow, per 100 face
+        times     t_k = w + k, in coupon periods (built on first use: a price alone never
+                  needs it; the solver and the risk measures do)
+        w         periods to the next coupon (DSC/E with DSC = E - A)
+        accrued   accrued interest per 100 face, unrounded
+
+    present_values(v) is memoised for the last v, so the solver's Decimal verdict, the price
+    and the risk measures of one quote share ONE discounting pass.
+
+    Exactness: these methods perform exactly the Decimal operations of the per-flow loop they
+    replace (one fractional power v**w, then discount *= v; pv = amount * discount; running
+    sums from 0, in flow order), in the same context, so every value is identical to the last
+    of its 34 digits. Only the bookkeeping moved; no formula changed.
+    """
+
+    def __init__(self, amounts: tuple, w: Decimal, accrued: Decimal):
+        self.amounts, self.w, self.accrued = amounts, w, accrued
+        self._v = self._pvs = self._dirty = None
+
+    @cached_property
+    def times(self) -> tuple:
+        with engine_context():
+            return tuple(self.w + k for k in range(len(self.amounts)))
+
+    def present_values(self, v: Decimal) -> list:
+        """PV_k = amount_k * v^w * v^k, one fractional power then a multiply per period."""
+        if self._v is None or self._v != v:
+            with engine_context():
+                discounts = accumulate(repeat(v, len(self.amounts) - 1), mul, initial=v ** self.w)
+                self._pvs = list(map(mul, self.amounts, discounts))
+            self._v, self._dirty = v, None
+        return self._pvs
+
+    def dirty(self, v: Decimal) -> Decimal:
+        """Dirty price per 100 face, unrounded: sum of PV_k."""
+        pvs = self.present_values(v)
+        if self._dirty is None:
+            with engine_context():
+                self._dirty = sum(pvs, ZERO)
+        return self._dirty
+
+    def moments(self, v: Decimal) -> tuple:
+        """(sum PV_k, sum t_k PV_k, sum t_k (t_k + 1) PV_k) for the risk measures."""
+        price = self.dirty(v)
+        pvs = self._pvs
+        with engine_context():
+            return (price, sum(map(mul, self.times, pvs), ZERO),
+                    sum(map(mul, self.convexity_weights, pvs), ZERO))
+
+    @cached_property
+    def convexity_weights(self) -> tuple:
+        """t_k (t_k + 1), computed once per settlement instead of once per quote."""
+        with engine_context():
+            return tuple(t * (t + 1) for t in self.times)
+
+    @cached_property
+    def float_terms(self) -> tuple:
+        """(amounts, -t, amount * t) as floats for the yield solver's search. Each is the same
+        float the solver used to derive per call (float(a), -float(t), float(a) * float(t))."""
+        amounts = tuple(float(a) for a in self.amounts)
+        times = tuple(float(t) for t in self.times)
+        return amounts, tuple(-t for t in times), tuple(a * t for a, t in zip(amounts, times))
+
+
+def settle_flows(spec: BondSpec, flows: tuple, settlement: date) -> SettledFlows:
+    """The yield-independent part of pricing at `settlement`. Raises SettlementError if
+    settlement is outside [issue, maturity)."""
+    check_settlement(spec, settlement)
+    remaining = remaining_flows(flows, settlement)
+    current = remaining[0].period
+    with engine_context():
+        w = periods_to_next_coupon(spec, settlement, current)
+        amounts = tuple(cf.amount for cf in remaining)   # amount adds: keep it in context
+    return SettledFlows(amounts, w, accrued_in_period(spec, current, settlement))
+
+
 def flow_times(spec: BondSpec, flows: tuple, settlement: date) -> tuple:
     """The remaining flows as (amount, t) pairs, t = w + k - 1 in coupon periods.
     The price formula, the yield solver and the analytics all discount these same pairs."""
-    check_settlement(spec, settlement)
-    remaining = remaining_flows(flows, settlement)
-    with engine_context():
-        w = periods_to_next_coupon(spec, settlement, remaining[0].period)
-        return tuple((cf.amount, w + k) for k, cf in enumerate(remaining))
+    settled = settle_flows(spec, flows, settlement)
+    return tuple(zip(settled.amounts, settled.times))
 
 
 def dirty_price_unrounded(spec: BondSpec, flows: tuple, settlement: date, ytm: Decimal) -> Decimal:
-    check_settlement(spec, settlement)
-    remaining = remaining_flows(flows, settlement)
-    v = discount_factor_per_period(spec, ytm)
+    settled = settle_flows(spec, flows, settlement)
+    return settled.dirty(discount_factor_per_period(spec, ytm))
+
+
+def price_settled(spec: BondSpec, settled: SettledFlows, ytm: Decimal) -> PriceResult:
+    """Dirty, clean and accrued from a settled view (ytm already parsed)."""
+    dirty = quantize(settled.dirty(discount_factor_per_period(spec, ytm)))
+    accrued = quantize(settled.accrued)
     with engine_context():
-        w = periods_to_next_coupon(spec, settlement, remaining[0].period)
-        discount = v ** w          # the one fractional power; later periods multiply by v
-        dirty = Decimal(0)
-        for cf in remaining:
-            dirty += cf.amount * discount
-            discount *= v
-    return dirty
+        clean = dirty - accrued
+    return PriceResult(dirty=dirty, clean=clean, accrued=accrued)
 
 
 def price_flows(spec: BondSpec, flows: tuple, settlement: date, ytm) -> PriceResult:
     """Price pre-built cash flows (lets a batch runner reuse flows across quotes)."""
     ytm = to_rate(ytm)
-    dirty = quantize(dirty_price_unrounded(spec, flows, settlement, ytm))
-    accrued = quantize(accrued_interest(spec, flows, settlement))
-    with engine_context():
-        clean = dirty - accrued
-    return PriceResult(dirty=dirty, clean=clean, accrued=accrued)
+    return price_settled(spec, settle_flows(spec, flows, settlement), ytm)
 
 
 def price_from_yield(spec: BondSpec, calendar: HolidayCalendar, settlement: date, ytm) -> PriceResult:

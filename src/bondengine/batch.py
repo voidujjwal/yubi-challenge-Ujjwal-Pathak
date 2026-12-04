@@ -7,29 +7,39 @@ A bad row never stops the batch: its result carries the error type and message i
 That includes arithmetic blow-ups (NumericalError) and unexpected bugs (InternalError).
 Results come back in INPUT ORDER regardless of the number of worker processes.
 
-Performance features (measured in the benchmark):
-  * Cash-flow cache. Flows per 100 face depend only on the economic terms, not on bond_id
-    or face, so they are cached under the spec with those two fields blanked. Many bonds
-    share terms (same issue, maturity, coupon and conventions), so the schedule and coupon
-    amounts are built once per distinct bond type.
+Performance features (measured in the benchmark). None of them changes a single digit of
+any result: they only avoid computing the same thing twice.
+  * Two-level cache per term sheet (the economic terms: every field except bond_id and face).
+    Level 1: cash flows per 100 face, built once per term sheet.
+    Level 2: the SettledFlows view at the last settlement date asked for (remaining flows,
+    times, w, accrued): everything that depends on the date but not on the yield. Positions
+    in the same issue valued on the same date share it. One view per term sheet keeps memory
+    bounded by the number of term sheets, whatever the number of settlement dates.
+  * One discounting pass per quote. The view memoises the present values of the last yield,
+    so the solver's Decimal verdict, the price and the risk measures share one pass (before:
+    two passes for a YIELD quote, three for a CLEAN_PRICE quote).
+  * Rows are processed grouped by (term sheet, settlement), serial and parallel alike, so the
+    level-2 cache hits even when settlement dates are mixed; results go back in input order.
   * Process pool. Decimal arithmetic holds the GIL, so threads would not run in parallel;
     separate processes do. Bonds, calendars and settings are sent to each worker once (pool
     initializer), then quotes are sent in chunks.
-  * Chunks grouped by term sheet. Each worker has its own cache, so chunks cut in input order
-    made every worker rebuild nearly every schedule. Quotes are grouped by term sheet before
-    chunking, so a schedule is built in about one worker; results are put back in input order.
+  * Chunks follow the same grouping. Each worker has its own cache, so chunks cut in input
+    order made every worker rebuild nearly every schedule; grouped chunks build each schedule
+    in about one worker.
 """
 
 import os
 from concurrent.futures import ProcessPoolExecutor
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields
 from datetime import date
 from decimal import Decimal
 from enum import Enum
+from functools import partial
+from operator import attrgetter
 
-from .analytics import risk_measures
+from .analytics import risk_settled
 from .calendar import get_calendar
-from .cashflows import accrued_interest, cash_flows
+from .cashflows import cash_flows
 from .dates import parse_date
 from .decimal_ctx import engine_context, quantize
 from .elasticity import DEFAULT_ELASTICITY, demand_response
@@ -37,9 +47,9 @@ from .errors import (BondEngineError, InternalError, InvalidMarketDataError, Num
                      UnknownBondError, UnknownConventionError)
 from .instruments import BondSpec
 from .limits import YIELD_MAX, YIELD_MIN
-from .pricing import PriceResult, price_flows, to_rate
+from .pricing import PriceResult, SettledFlows, price_settled, settle_flows, to_rate
 from .schedule import build_schedule
-from .yield_solver import solve_yield
+from .yield_solver import solve_yield, to_price
 
 
 class QuoteType(Enum):
@@ -93,7 +103,7 @@ class BatchRow:
 
 
 def analyse(spec: BondSpec, flows: tuple, settlement: date, quote_type: QuoteType, value,
-            elasticity: Decimal = DEFAULT_ELASTICITY) -> PricingResult:
+            elasticity: Decimal = DEFAULT_ELASTICITY, settle=None) -> PricingResult:
     """Full analytics for one bond and one quote.
 
     YIELD quote: prices are computed from the yield.
@@ -101,27 +111,36 @@ def analyse(spec: BondSpec, flows: tuple, settlement: date, quote_type: QuoteTyp
     dirty = clean + accrued (exact). The solved yield (which re-prices to within the solver's
     1e-8 residual) drives the analytics.
     Both quote types are held to the market yield range in limits.py.
+    settle() returns the SettledFlows view of (flows, settlement), e.g. from the batch cache.
+    It is called only AFTER the quote value is validated, so a row with a bad value and a bad
+    settlement date reports the value error, as it always has.
     """
+    if settle is None:
+        settle = partial(settle_flows, spec, flows, settlement)
     if quote_type is QuoteType.YIELD:
         ytm, iterations = to_rate(value), 0
         if not YIELD_MIN <= ytm <= YIELD_MAX:
             raise InvalidMarketDataError(
                 f"yield {ytm} is outside the market range [{YIELD_MIN}, {YIELD_MAX}]",
                 code="YIELD_OUT_OF_RANGE")
-        price = price_flows(spec, flows, settlement, ytm)
+        settled = settle()
+        price = price_settled(spec, settled, ytm)
     else:
-        solved = solve_yield(spec, flows, settlement, value, bounds=(YIELD_MIN, YIELD_MAX))
+        to_price(value)
+        settled = settle()
+        solved = solve_yield(spec, flows, settlement, value, bounds=(YIELD_MIN, YIELD_MAX),
+                             settled=settled)
         ytm, iterations = solved.ytm, solved.iterations
         clean = quantize(Decimal(value))
         accrued = solved.price.accrued
         with engine_context():
             price = PriceResult(dirty=clean + accrued, clean=clean, accrued=accrued)
-    risk = risk_measures(spec, flows, settlement, ytm)
+    risk = risk_settled(spec, settled, ytm)          # reuses the price's discounting pass
     demand = demand_response(elasticity, risk.modified_duration, risk.convexity)
     with engine_context():
         # Scale the UNROUNDED accrued, then round once: rounding per-100 first and scaling to a
         # 1,000,000 face would turn a 1e-10 rounding into a 1e-6 money error.
-        accrued_amount = quantize(accrued_interest(spec, flows, settlement) * spec.face / 100)
+        accrued_amount = quantize(settled.accrued * spec.face / 100)
     return PricingResult(
         ytm=ytm, clean_price=price.clean, dirty_price=price.dirty,
         accrued_interest=price.accrued, accrued_amount=accrued_amount,
@@ -131,21 +150,46 @@ def analyse(spec: BondSpec, flows: tuple, settlement: date, quote_type: QuoteTyp
         linear_valid_bp=demand.linear_valid_bp, solver_iterations=iterations)
 
 
-def term_sheet(spec: BondSpec) -> BondSpec:
-    """The economic terms of a bond: the spec with bond_id and face blanked."""
-    return replace(spec, bond_id="", face=Decimal(100))
+# The economic terms of a bond: every BondSpec field except bond_id and face, derived from
+# the dataclass so a field added later is part of the key automatically. A plain tuple: the
+# old key, dataclasses.replace(spec, ...), re-ran BondSpec validation on every row.
+term_key = attrgetter(*(f.name for f in fields(BondSpec) if f.name not in ("bond_id", "face")))
+
+
+class _TermSheetEntry:
+    """Cache entry for one term sheet: its cash flows, and the settled view at the last
+    settlement date asked for (see the module docstring)."""
+
+    def __init__(self, flows: tuple):
+        self.flows = flows
+        self.settlement = None
+        self.settled = None
+
+    def settled_at(self, spec: BondSpec, settlement: date) -> SettledFlows:
+        if self.settled is None or self.settlement != settlement:
+            # may raise SettlementError: then nothing is cached and the old view stays valid
+            self.settled = settle_flows(spec, self.flows, settlement)
+            self.settlement = settlement
+        return self.settled
+
+
+def _build_flows(spec: BondSpec, calendars: dict) -> tuple:
+    return cash_flows(spec, build_schedule(spec, get_calendar(calendars, spec.calendar)))
+
+
+def _entry(spec: BondSpec, calendars: dict, cache: dict) -> _TermSheetEntry:
+    key = term_key(spec)
+    entry = cache.get(key)
+    if entry is None:
+        entry = cache[key] = _TermSheetEntry(_build_flows(spec, calendars))
+    return entry
 
 
 def flows_for(spec: BondSpec, calendars: dict, cache: dict | None) -> tuple:
     """Cash flows per 100 face, cached by term sheet."""
     if cache is None:
-        return cash_flows(spec, build_schedule(spec, get_calendar(calendars, spec.calendar)))
-    key = term_sheet(spec)
-    flows = cache.get(key)
-    if flows is None:
-        flows = cash_flows(spec, build_schedule(spec, get_calendar(calendars, spec.calendar)))
-        cache[key] = flows
-    return flows
+        return _build_flows(spec, calendars)
+    return _entry(spec, calendars, cache).flows
 
 
 def price_quote(bonds: dict, quote: Quote, calendars: dict, elasticity: Decimal,
@@ -158,8 +202,13 @@ def price_quote(bonds: dict, quote: Quote, calendars: dict, elasticity: Decimal,
             raise spec
         settlement = parse_date(quote.settlement_date)
         quote_type = QuoteType.parse(quote.quote_type)
-        flows = flows_for(spec, calendars, cache)
-        return BatchRow(quote, analyse(spec, flows, settlement, quote_type, quote.value, elasticity))
+        if cache is None:
+            flows, settle = _build_flows(spec, calendars), None
+        else:
+            entry = _entry(spec, calendars, cache)
+            flows, settle = entry.flows, partial(entry.settled_at, spec, settlement)
+        return BatchRow(quote, analyse(spec, flows, settlement, quote_type, quote.value, elasticity,
+                                       settle))
     except BondEngineError as exc:
         return BatchRow(quote, None, type(exc).__name__, exc.code, str(exc))
     # Containment boundary: a bad row becomes an error row, whatever it raised. Validation
@@ -188,20 +237,37 @@ def _price_chunk(quotes):
     return [price_quote(w["bonds"], q, w["calendars"], w["elasticity"], w["cache"]) for q in quotes]
 
 
+def _group_key(bonds: dict, quote: Quote):
+    """(term sheet, settlement) for grouping; None for rows that will fail anyway. Only plain
+    str/date values are used as keys, so odd input can never break the grouping itself."""
+    spec = bonds.get(quote.bond_id) if isinstance(quote.bond_id, str) else None
+    if not isinstance(spec, BondSpec):
+        return None
+    settlement = quote.settlement_date
+    return term_key(spec), settlement if isinstance(settlement, (str, date)) else None
+
+
+def _grouped_order(bonds: dict, quotes: list) -> list:
+    """Input positions, grouped by (term sheet, settlement) in first-seen order."""
+    groups = {}
+    for i, q in enumerate(quotes):
+        groups.setdefault(_group_key(bonds, q), []).append(i)
+    return [i for positions in groups.values() for i in positions]
+
+
 def price_batch(bonds: dict, quotes: list, calendars: dict, elasticity: Decimal = DEFAULT_ELASTICITY,
                 workers: int = 1, use_cache: bool = True, chunk_size: int | None = None) -> list:
-    """Price every quote. Returns BatchRows in the same order as `quotes`."""
+    """Price every quote. Returns BatchRows in the same order as `quotes`. Each row depends
+    only on its own quote, so the processing order (grouped, for cache hits) cannot change it."""
+    order = _grouped_order(bonds, quotes)
+    rows = [None] * len(quotes)
     if workers <= 1:
         cache = {} if use_cache else None
-        return [price_quote(bonds, q, calendars, elasticity, cache) for q in quotes]
-    groups = {}                                    # term sheet -> input positions (first-seen order)
-    for i, q in enumerate(quotes):
-        spec = bonds.get(q.bond_id)
-        groups.setdefault(term_sheet(spec) if isinstance(spec, BondSpec) else None, []).append(i)
-    order = [i for positions in groups.values() for i in positions]
+        for i in order:
+            rows[i] = price_quote(bonds, quotes[i], calendars, elasticity, cache)
+        return rows
     chunk_size = chunk_size or max(1, len(order) // (workers * 8))
     chunks = [[quotes[i] for i in order[k:k + chunk_size]] for k in range(0, len(order), chunk_size)]
-    rows = [None] * len(quotes)
     with ProcessPoolExecutor(max_workers=workers, initializer=_init_worker,
                              initargs=(bonds, calendars, elasticity, use_cache)) as pool:
         slots = iter(order)

@@ -30,11 +30,12 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 
 from .calendar import HolidayCalendar
-from .cashflows import accrued_interest, cash_flows
+from .cashflows import cash_flows
 from .decimal_ctx import engine_context
 from .errors import InvalidMarketDataError, NoYieldSolutionError, YieldNotConvergedError
 from .instruments import BondSpec
-from .pricing import PriceResult, dirty_price_unrounded, flow_times, price_flows
+from .pricing import (PriceResult, SettledFlows, discount_factor_per_period, price_settled,
+                      settle_flows)
 from .schedule import build_schedule
 
 MAX_ITER = 100
@@ -54,7 +55,8 @@ class YieldResult:
     residual: Decimal     # re-priced dirty - target dirty, unrounded, per 100 face
 
 
-def _to_price(value) -> Decimal:
+def to_price(value) -> Decimal:
+    """Parse a clean price quote. Floats are refused, like money."""
     if isinstance(value, float):
         raise InvalidMarketDataError("prices must be str or Decimal, not float", code="INVALID_PRICE")
     try:
@@ -66,23 +68,40 @@ def _to_price(value) -> Decimal:
     return price
 
 
-def _price_and_slope(amounts, times, f: float, y: float):
-    """P(y) and dP/dy in floats. A base near 0 overflows: report +inf price."""
+def _price_and_slope(terms, f: float, y: float):
+    """P(y) and dP/dy in floats. A base near 0 overflows: report +inf price.
+    terms = SettledFlows.float_terms = (a_k, -t_k, a_k * t_k): the same floats this loop
+    used to derive on every call, so each sum is the same IEEE operation sequence as before."""
+    amounts, neg_times, a_times = terms
     base = 1.0 + y / f
+    fb = f * base
     price = slope = 0.0
     try:
-        for a, t in zip(amounts, times):
-            disc = base ** -t
+        for a, nt, at in zip(amounts, neg_times, a_times):
+            disc = base ** nt
             price += a * disc
-            slope -= a * t * disc / (f * base)
+            slope -= at * disc / fb
     except OverflowError:
         return math.inf, -math.inf
     return price, slope
 
 
-def _bracket(amounts, times, f: float, target: float, bounds=None):
+def _price(terms, f: float, y: float) -> float:
+    """P(y) alone, for bracketing (same price sum as _price_and_slope, without the slope)."""
+    amounts, neg_times, _ = terms
+    base = 1.0 + y / f
+    price = 0.0
+    try:
+        for a, nt in zip(amounts, neg_times):
+            price += a * base ** nt
+    except OverflowError:
+        return math.inf
+    return price
+
+
+def _bracket(terms, f: float, target: float, bounds=None):
     def g(y):
-        return _price_and_slope(amounts, times, f, y)[0] - target
+        return _price(terms, f, y) - target
 
     if bounds is not None:          # market range: the root must lie inside it, or no answer
         lo, hi = bounds
@@ -104,11 +123,11 @@ def _bracket(amounts, times, f: float, target: float, bounds=None):
     return f * (base - 1), hi
 
 
-def _solve_float(amounts, times, f: float, target: float, guess: float, max_iter: int, bounds=None):
-    lo, hi = _bracket(amounts, times, f, target, bounds)
+def _solve_float(terms, f: float, target: float, guess: float, max_iter: int, bounds=None):
+    lo, hi = _bracket(terms, f, target, bounds)
     y = guess if lo < guess < hi else (lo + hi) / 2
     for iteration in range(1, max_iter + 1):
-        price, slope = _price_and_slope(amounts, times, f, y)
+        price, slope = _price_and_slope(terms, f, y)
         g = price - target
         if g == 0:
             return y, iteration
@@ -127,30 +146,34 @@ def _solve_float(amounts, times, f: float, target: float, guess: float, max_iter
 
 
 def solve_yield(spec: BondSpec, flows: tuple, settlement: date, clean_price, *,
-                max_iter: int = MAX_ITER, bounds: tuple | None = None) -> YieldResult:
+                max_iter: int = MAX_ITER, bounds: tuple | None = None,
+                settled: SettledFlows | None = None) -> YieldResult:
     """bounds=(y_min, y_max) as Decimals restricts the answer to that range (the batch passes
-    the market range, see limits.py); None searches the whole mathematical domain."""
-    clean = _to_price(clean_price)
+    the market range, see limits.py); None searches the whole mathematical domain.
+    settled: a pre-built view of (flows, settlement), e.g. from the batch cache."""
+    clean = to_price(clean_price)
+    if settled is None:
+        settled = settle_flows(spec, flows, settlement)
     with engine_context():
-        target = clean + accrued_interest(spec, flows, settlement)
+        target = clean + settled.accrued
     if target <= 0:
         raise NoYieldSolutionError(f"dirty price {target} <= 0: no yield gives it", code="NON_POSITIVE_DIRTY_PRICE")
-    pairs = flow_times(spec, flows, settlement)
-    if all(t == 0 for _, t in pairs):
+    if all(t == 0 for t in settled.times):
         # e.g. 30/360, settle on the 30th, only payment on the 31st: zero time to payment.
         raise NoYieldSolutionError("price does not depend on yield (no time to any payment)",
                                    code="PRICE_INSENSITIVE_TO_YIELD")
 
-    amounts = [float(a) for a, _ in pairs]
-    times = [float(t) for _, t in pairs]
     fbounds = None if bounds is None else (float(bounds[0]), float(bounds[1]))
-    y, iterations = _solve_float(amounts, times, float(spec.frequency), float(target),
+    y, iterations = _solve_float(settled.float_terms, float(spec.frequency), float(target),
                                  guess=float(spec.coupon_rate), max_iter=max_iter, bounds=fbounds)
 
-    # Decimal verdict.
+    # Decimal verdict. Its discounting pass is memoised in `settled`, so the price returned
+    # below and any risk measures at this yield reuse it.
     with engine_context():
         ytm = Decimal(repr(y)).quantize(YTM_QUANTUM)
-        residual = dirty_price_unrounded(spec, flows, settlement, ytm) - target
+    dirty = settled.dirty(discount_factor_per_period(spec, ytm))
+    with engine_context():
+        residual = dirty - target
     if abs(residual) > RESIDUAL_TOL:
         raise YieldNotConvergedError(
             f"yield {ytm} re-prices {residual} away from the target (tolerance {RESIDUAL_TOL})")
@@ -158,7 +181,7 @@ def solve_yield(spec: BondSpec, flows: tuple, settlement: date, clean_price, *,
         # float sign test at a bound was within rounding of the bound itself: decide in Decimal
         raise NoYieldSolutionError(f"price needs yield {ytm}, outside [{bounds[0]}, {bounds[1]}]",
                                    code=ABOVE if ytm > bounds[1] else BELOW)
-    return YieldResult(ytm=ytm, price=price_flows(spec, flows, settlement, ytm),
+    return YieldResult(ytm=ytm, price=price_settled(spec, settled, ytm),
                        iterations=iterations, residual=residual)
 
 

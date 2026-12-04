@@ -22,7 +22,7 @@ from decimal import Decimal
 
 from .decimal_ctx import engine_context, quantize
 from .instruments import BondSpec
-from .pricing import discount_factor_per_period, flow_times, to_rate
+from .pricing import SettledFlows, discount_factor_per_period, settle_flows, to_rate
 
 BASIS_POINT = Decimal("0.0001")
 
@@ -39,18 +39,16 @@ class RiskMeasures:
 def risk_measures_unrounded(spec: BondSpec, flows: tuple, settlement: date, ytm) -> tuple:
     """(dirty, macaulay, modified, convexity) without output rounding."""
     ytm = to_rate(ytm)
-    pairs = flow_times(spec, flows, settlement)
+    return risk_settled_unrounded(spec, settle_flows(spec, flows, settlement), ytm)
+
+
+def risk_settled_unrounded(spec: BondSpec, settled: SettledFlows, ytm: Decimal) -> tuple:
+    """As risk_measures_unrounded, from a settled view (ytm already parsed). The three sums
+    come from the view's memoised present values, shared with the price of the same quote."""
     v = discount_factor_per_period(spec, ytm)
     f = spec.frequency
+    price, time_weighted, convexity_sum = settled.moments(v)
     with engine_context():
-        discount = v ** pairs[0][1]          # one fractional power; then t grows by 1 per flow
-        price = time_weighted = convexity_sum = Decimal(0)
-        for amount, t in pairs:
-            pv = amount * discount
-            price += pv
-            time_weighted += t * pv
-            convexity_sum += t * (t + 1) * pv
-            discount *= v
         base = 1 + ytm / f
         macaulay = time_weighted / (f * price)
         modified = macaulay / base
@@ -59,7 +57,12 @@ def risk_measures_unrounded(spec: BondSpec, flows: tuple, settlement: date, ytm)
 
 
 def risk_measures(spec: BondSpec, flows: tuple, settlement: date, ytm) -> RiskMeasures:
-    price, macaulay, modified, convexity = risk_measures_unrounded(spec, flows, settlement, ytm)
+    ytm = to_rate(ytm)
+    return risk_settled(spec, settle_flows(spec, flows, settlement), ytm)
+
+
+def risk_settled(spec: BondSpec, settled: SettledFlows, ytm: Decimal) -> RiskMeasures:
+    price, macaulay, modified, convexity = risk_settled_unrounded(spec, settled, ytm)
     with engine_context():
         dv01 = modified * price * BASIS_POINT
         dv01_position = dv01 * spec.face / 100

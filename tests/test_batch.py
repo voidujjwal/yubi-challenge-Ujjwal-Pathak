@@ -1,6 +1,6 @@
 """Batch runner: agreement with the single-bond API, ordering, parallelism, caching, errors."""
 
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 
 import pytest
@@ -187,3 +187,101 @@ def test_term_sheet_bounds(field, value):
 
 def test_term_sheet_bounds_are_inclusive():
     make_spec(coupon_rate="1", face="1e15")
+
+
+# ---- Throughput architecture: the caches and the grouping must never change a digit ----
+
+def _mixed_settlement_market(seed: int):
+    """Bonds sharing term sheets (different ids and faces), quoted at many settlement dates,
+    interleaved, with bad dates and bad values mixed in: every path through the caches."""
+    import random
+    from bondengine.generator import VALUATION_DATE
+    rng = random.Random(seed)
+    specs, quotes = generate_market(seed, n_bonds=60, n_types=4)
+    bonds = {s.bond_id: s for s in specs}
+    mixed = []
+    for q in quotes:
+        spec = bonds[q.bond_id]
+        for settlement in (q.settlement_date, spec.issue_date, spec.maturity_date,
+                           spec.issue_date - timedelta(days=1), spec.maturity_date + timedelta(days=1),
+                           VALUATION_DATE + timedelta(days=rng.randrange(-4000, 11000)),
+                           str(VALUATION_DATE - timedelta(days=rng.randrange(0, 3000))),
+                           "2024-02-30", "not-a-date"):
+            value = rng.choice([q.value, f"{rng.uniform(-0.12, 1.02):.6f}", "abc"]) \
+                if q.quote_type is QuoteType.YIELD else rng.choice([q.value, f"{rng.uniform(1, 250):.4f}"])
+            mixed.append(Quote(q.bond_id, settlement, q.quote_type, value))
+    rng.shuffle(mixed)
+    return bonds, mixed
+
+
+def test_mixed_settlements_identical_with_cache_on_off_and_any_worker_count():
+    bonds, quotes = _mixed_settlement_market(seed=7)
+    fresh = price_batch(bonds, quotes, CALS, workers=1, use_cache=False)  # nothing reused
+    cached = price_batch(bonds, quotes, CALS, workers=1, use_cache=True)
+    parallel = price_batch(bonds, quotes, CALS, workers=3, use_cache=True, chunk_size=13)
+    # repr, not ==: Decimal("1.0") == Decimal("1.00"), and the output must match digit for digit
+    assert list(map(repr, fresh)) == list(map(repr, cached)) == list(map(repr, parallel))
+    assert [r.quote for r in parallel] == quotes
+    ok = [r for r in fresh if r.result is not None]
+    assert len(quotes) // 10 < len(ok) < len(quotes)   # priced rows and error rows both present
+
+
+def test_settled_view_is_rebuilt_whenever_the_settlement_changes():
+    # One cache, settlements alternating (including an invalid one in between): every row
+    # must equal the same quote priced from scratch.
+    from bondengine.batch import DEFAULT_ELASTICITY, price_quote
+    cache = {}
+    for settlement in ["2023-09-01", "2024-01-15", "2019-01-01", "2023-09-01", "2025-06-15",
+                       "2024-01-15", "2023-09-01"]:
+        for quote in (Quote("A", settlement, "YIELD", "0.061"), Quote("A", settlement, "CLEAN_PRICE", "97.5")):
+            cached = price_quote({"A": SPEC}, quote, CALS, DEFAULT_ELASTICITY, cache)
+            assert cached == price_quote({"A": SPEC}, quote, CALS, DEFAULT_ELASTICITY, None), quote
+
+
+def test_bad_value_is_reported_before_bad_settlement_with_the_cache_on():
+    quotes = [Quote("A", "2019-01-01", "YIELD", "abc"), Quote("A", "2019-01-01", "YIELD", "5"),
+              Quote("A", "2019-01-01", "CLEAN_PRICE", "abc"), Quote("A", "2019-01-01", "YIELD", "0.05")]
+    for use_cache in (True, False):
+        rows = price_batch({"A": SPEC}, quotes, CALS, use_cache=use_cache)
+        assert [r.error_code for r in rows] == \
+            ["INVALID_YIELD", "YIELD_OUT_OF_RANGE", "INVALID_PRICE", "SETTLEMENT_BEFORE_ISSUE"]
+
+
+@pytest.mark.parametrize("workers", [1, 2])
+def test_unhashable_ids_and_dates_become_error_rows_not_a_crash(workers):
+    quotes = [Quote(["A"], "2023-09-01", "YIELD", "0.05"), Quote("A", {"d": 1}, "YIELD", "0.05"),
+              Quote("A", "2023-09-01", "YIELD", "0.05")]
+    rows = price_batch({"A": SPEC}, quotes, CALS, workers=workers, chunk_size=1)
+    assert [r.result is not None for r in rows] == [False, False, True]
+
+
+def test_settled_flows_memo_never_returns_a_stale_value():
+    from bondengine.pricing import discount_factor_per_period, settle_flows
+    v1, v2 = (discount_factor_per_period(SPEC, Decimal(y)) for y in ("0.04", "0.07"))
+    settled = settle_flows(SPEC, FLOWS, SETTLE)
+    first, second, again = settled.dirty(v1), settled.dirty(v2), settled.moments(v1)
+    assert first == settle_flows(SPEC, FLOWS, SETTLE).dirty(v1)
+    assert second == settle_flows(SPEC, FLOWS, SETTLE).dirty(v2)
+    assert again == settle_flows(SPEC, FLOWS, SETTLE).moments(v1) and again[0] == first
+
+
+def test_no_result_depends_on_the_callers_decimal_context():
+    # The engine runs its own context everywhere. A caller at 5 digits rounding down must get
+    # the same digits. (A draft of the throughput pass leaked the default 28-digit context
+    # into the final cash flow; only the byte-for-byte comparison caught it.)
+    from decimal import ROUND_DOWN, localcontext
+    from bondengine.pricing import dirty_price_unrounded, price_flows
+    from bondengine.yield_solver import solve_yield
+
+    bonds, quotes = _mixed_settlement_market(seed=5)   # test data, built in the default context
+
+    def everything():
+        return [*map(repr, price_batch(bonds, quotes, CALS)),
+                *map(repr, price_batch(bonds, quotes, CALS, use_cache=False)),
+                repr(price_flows(SPEC, FLOWS, SETTLE, "0.0613")),
+                repr(dirty_price_unrounded(SPEC, FLOWS, SETTLE, Decimal("0.0613"))),
+                repr(solve_yield(SPEC, FLOWS, SETTLE, "97.125")),
+                repr(risk_measures(SPEC, FLOWS, SETTLE, "0.0613"))]
+    expected = everything()
+    with localcontext(prec=5, rounding=ROUND_DOWN):
+        assert everything() == expected

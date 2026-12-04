@@ -88,6 +88,10 @@ def remaining_flows(flows: tuple, settlement: date) -> tuple:
 def accrued_interest(spec: BondSpec, flows: tuple, settlement: date) -> Decimal:
     """Interest accrued from the start of the current period to settlement, per 100 face."""
     check_settlement(spec, settlement)
-    current = remaining_flows(flows, settlement)[0].period
+    return accrued_in_period(spec, remaining_flows(flows, settlement)[0].period, settlement)
+
+
+def accrued_in_period(spec: BondSpec, current: Period, settlement: date) -> Decimal:
+    """Accrued interest per 100 face at `settlement` inside the period `current`."""
     with engine_context():
         return HUNDRED * spec.coupon_rate * coupon_fraction(spec, current.accrual_start, settlement, current)
