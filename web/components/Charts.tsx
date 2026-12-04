@@ -12,8 +12,8 @@ import { Card, Segmented } from "./ui";
 
 // Charts plot floats (pixels need no 34 digits); every tooltip and the table show the
 // engine's exact strings.
-const C = { s1: "var(--series-1)", s2: "var(--series-2)", s3: "var(--series-3)", grid: "#26262c",
-  axis: "#9c9c9c", neutral: "var(--neutral-mark)" };
+const C = { s1: "var(--series-1)", s2: "var(--series-2)", s3: "var(--series-3)", grid: "var(--grid)",
+  axis: "#4b6468", neutral: "var(--neutral-mark)" };
 const axisProps = { stroke: C.axis, tick: { fill: C.axis, fontSize: 11 }, tickLine: false, axisLine: { stroke: C.grid } };
 
 type Row = Record<string, string | number | boolean | null>;
@@ -25,7 +25,7 @@ function ExactTooltip({ active, payload, rows }: {
   if (!active || !payload?.length) return null;
   const d = payload[0].payload;
   return (
-    <div className="rounded-lg border border-line bg-[#111114]/95 px-3 py-2 text-xs shadow-xl backdrop-blur">
+    <div className="rounded-lg border border-line bg-surface-1 px-3 py-2 text-xs shadow-lg">
       <div className="mb-1 font-medium text-ink">{String(d.title)}</div>
       {rows.filter((r) => d[r.key] != null).map((r) => (
         <div key={r.key} className="flex items-center justify-between gap-4 text-ink-2">
@@ -149,7 +149,7 @@ function CashFlows({ data }: { data: PriceResponse }) {
                 <CartesianGrid stroke={C.grid} vertical={false} />
                 <XAxis dataKey="date" {...axisProps} minTickGap={24} tickFormatter={(d: string) => d.slice(0, 7)} />
                 <YAxis {...axisProps} width={56} scale="sqrt" tickFormatter={(v: number) => v.toFixed(0)} />
-                <Tooltip cursor={{ fill: "rgba(255,255,255,0.04)" }} content={
+                <Tooltip cursor={{ fill: "rgba(6,82,92,0.05)" }} content={
                   <ExactTooltip rows={[
                     { key: "amountS", label: "amount", color: C.s1 },
                     { key: "pvS", label: "present value", color: C.s3 },
@@ -189,7 +189,7 @@ function DurationContribution({ data }: { data: PriceResponse }) {
             <CartesianGrid stroke={C.grid} vertical={false} />
             <XAxis dataKey="date" {...axisProps} minTickGap={24} tickFormatter={(d: string) => d.slice(0, 7)} />
             <YAxis {...axisProps} width={56} tickFormatter={(v: number) => v.toFixed(2)} />
-            <Tooltip cursor={{ fill: "rgba(255,255,255,0.04)" }}
+            <Tooltip cursor={{ fill: "rgba(6,82,92,0.05)" }}
               content={<ExactTooltip rows={[{ key: "yearsS", label: "contribution", color: C.s1 }]} />} />
             <Bar dataKey="years" fill={C.s1} radius={[4, 4, 0, 0]} animationDuration={600} />
           </BarChart>

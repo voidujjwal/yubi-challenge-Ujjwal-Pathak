@@ -12,6 +12,9 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // Vendored third-party kit (taste-skill, MIT), served as plain files: not our code to lint.
+    "public/assets/**",
+    "api/_engine/**",
   ]),
 ]);
 

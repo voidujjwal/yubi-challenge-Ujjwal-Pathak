@@ -1,8 +1,11 @@
-# bondengine web: live pricing UI
+# bondengine web: overview and test page
 
-A Next.js page (Tailwind, Motion, Recharts) on top of the Python engine. You fill in a bond and
-a quote; the page posts it to `/api/price`, a Python function that runs `bondengine` and returns
-JSON. The page re-prices live, 300 ms after the last edit, and cancels stale requests.
+Two pages on top of the Python engine, both calling `/api/price`, a Python function that runs
+`bondengine` and returns JSON:
+- **`/`**: the overview, built with the taste-skill kit (plain CSS and JS in `public/assets`,
+  MIT). Its app window prices nine term sheets live; nothing on it is a mock number.
+- **`/test`**: the test page (Tailwind, Motion, Recharts). You fill in a bond and a quote; it
+  re-prices 300 ms after the last edit and cancels stale requests.
 
 ```
 web/
@@ -10,8 +13,16 @@ web/
   dev_api.py          the same handler on 127.0.0.1:5328 for local development
   scripts/dev.mjs     `npm run dev`: dev_api.py + next dev (next.config.ts proxies /api to it)
   scripts/sync-engine.mjs   copies ../src/bondengine and ../data/holidays.json into api/_engine
-  app/, components/, lib/   the page
+  app/(site)/         `/`: its own root layout loads the kit; page.tsx is the markup
+  app/(app)/test/     `/test`: the pricing app, with the Tailwind theme
+  components/landing/ the overview's live pricer (a client component; the kit never touches it)
+  components/, lib/   the test page; lib/ (API client, exact decimal text) is shared
+  public/assets/      the 21 kit files the overview loads, and the kit's licence
+  public/site.css     the overview's own CSS (inside its visuals only)
 ```
+
+The two pages have separate root layouts, so moving between them is a full page load and the
+kit's CSS never meets Tailwind's.
 
 ## Run locally
 

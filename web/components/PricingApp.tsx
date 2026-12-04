@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { conventions as fetchConventions, price } from "@/lib/api";
@@ -60,22 +61,17 @@ export default function PricingApp() {
 
   return (
     <main className="mx-auto flex w-full max-w-[1500px] flex-col gap-6 px-4 py-8 md:px-8">
+      <nav className="flex items-center justify-between border-b border-line pb-4" aria-label="Main">
+        <Link href="/" className="text-xl font-medium tracking-tight">bondengine</Link>
+        <Link href="/" className="text-sm text-ink-2 underline-offset-4 hover:text-ink hover:underline">Back to the overview</Link>
+      </nav>
       <motion.header initial={{ opacity: 0, y: -12 }} animate={{ opacity: 1, y: 0 }} transition={spring}
         className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <div className="flex items-center gap-2 text-xs uppercase tracking-[0.2em] text-s1">
-            <span className="relative flex h-2 w-2">
-              <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-s3 opacity-60" />
-              <span className="relative inline-flex h-2 w-2 rounded-full bg-s3" />
-            </span>
-            live pricing
-          </div>
-          <h1 className="mt-2 text-3xl font-semibold tracking-tight md:text-4xl">
-            bond<span className="text-s1">engine</span>
-          </h1>
-          <p className="mt-1 max-w-xl text-sm text-ink-2">
-            Fixed-rate bonds priced by a deterministic Decimal engine (34 significant digits, half-even).
-            Every digit below comes from the Python engine unchanged.
+          <h1 className="text-3xl font-medium tracking-tight md:text-4xl">Price a bond</h1>
+          <p className="mt-2 max-w-xl text-base text-ink-2">
+            Pick a preset or type a term sheet. Each edit goes to the Python engine, and every digit
+            below is its output, unchanged: 34-digit decimals, rounded half-even.
           </p>
         </div>
         <div className="flex items-center gap-2 text-xs">
@@ -93,14 +89,14 @@ export default function PricingApp() {
             {(error || problems.length > 0) && (
               <motion.div key="err" initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }}
                 exit={{ opacity: 0, height: 0 }} transition={spring}>
-                <div role="alert" className="rounded-2xl border border-critical/50 bg-critical/10 p-4 text-sm">
+                <div role="alert" className="rounded-2xl border border-critical/40 bg-[#fbf1ee] p-4 text-sm">
                   {problems.length > 0 ? (
                     <><b className="text-ink">Check the form:</b> <span className="text-ink-2">{problems.join(", ")}</span></>
                   ) : error && (
                     <>
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-medium text-ink">⚠ {error.type}</span>
-                        <code className="rounded bg-critical/20 px-1.5 py-0.5 text-xs text-ink">{error.code}</code>
+                        <span className="font-medium text-critical">{error.type}</span>
+                        <code className="rounded bg-critical/10 px-1.5 py-0.5 text-xs text-ink">{error.code}</code>
                         {error.status > 0 && <span className="text-xs text-ink-2">HTTP {error.status}</span>}
                       </div>
                       <p className="mt-1 text-ink-2">{error.message}</p>
@@ -135,7 +131,7 @@ export default function PricingApp() {
 function Badge({ children }: { children: React.ReactNode }) {
   return (
     <motion.span layout transition={spring}
-      className="num rounded-full border border-line bg-surface-1/80 px-3 py-1 text-ink-2 backdrop-blur">
+      className="num rounded-full border border-line bg-surface-1 px-3 py-1 text-ink-2">
       {children}
     </motion.span>
   );

@@ -29,7 +29,7 @@ function Value({ text, className = "" }: { text: string; className?: string }) {
 function Tile({ label, value, unit, note }: { label: string; value: string; unit?: string; note?: string }) {
   return (
     <motion.div layout className="rounded-xl border border-line bg-surface-2/60 p-3.5" title={note}>
-      <div className="text-[11px] uppercase tracking-wider text-ink-2">{label}</div>
+      <div className="text-[13px] text-ink-2">{label}</div>
       <div className="mt-1 flex items-baseline gap-1 text-[15px] text-ink">
         <Value text={value} />
         {unit && <span className="text-xs text-ink-2">{unit}</span>}

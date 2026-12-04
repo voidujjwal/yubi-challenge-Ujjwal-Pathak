@@ -53,7 +53,7 @@ export default function BondForm({ form, setForm, conventions, activePreset, onP
               transition={spring}
               onClick={() => onPreset(i)}
               className={`rounded-full border px-3 py-1 text-xs transition-colors ${
-                activePreset === i ? "border-s1/70 bg-s1/20 text-ink" : "border-line bg-surface-2 text-ink-2 hover:text-ink"
+                activePreset === i ? "border-accent bg-accent text-accent-ink" : "border-line bg-surface-2 text-ink-2 hover:text-ink"
               }`}
             >
               {p.name}
@@ -107,7 +107,7 @@ export default function BondForm({ form, setForm, conventions, activePreset, onP
             <select
               value={form.bond.frequency}
               onChange={(e) => bond("frequency", Number(e.target.value))}
-              className="w-full rounded-lg border border-line bg-surface-2 px-3 py-2 text-sm text-ink outline-none focus:border-s1 focus:ring-2 focus:ring-s1/30"
+              className="w-full rounded-lg border border-line bg-surface-2 px-3 py-2 text-sm text-ink outline-none focus:border-accent focus:ring-2 focus:ring-accent/25"
             >
               {conventions.frequencies.map((f) => <option key={f} value={f}>{FREQ_LABEL[f] ?? f}</option>)}
             </select>
@@ -138,7 +138,7 @@ export default function BondForm({ form, setForm, conventions, activePreset, onP
               role="switch"
               aria-checked={form.bond.end_of_month}
               onClick={() => bond("end_of_month", !form.bond.end_of_month)}
-              className={`relative h-6 w-11 rounded-full transition-colors ${form.bond.end_of_month ? "bg-s1/70" : "bg-surface-2 ring-1 ring-line"}`}
+              className={`relative h-6 w-11 rounded-full transition-colors ${form.bond.end_of_month ? "bg-accent" : "bg-surface-2 ring-1 ring-line"}`}
             >
               <motion.span layout transition={spring}
                 className={`absolute top-1 h-4 w-4 rounded-full bg-ink ${form.bond.end_of_month ? "right-1" : "left-1"}`} />
