@@ -106,9 +106,13 @@ def test_isma_matches_quantlib_inside_a_reference_period():
 #         rate/f directly on regular periods.
 #   * Price: QuantLib's BondFunctions.cleanPrice with Compounded at the bond frequency and
 #     a YIELD day counter of ActualActual(ISMA, schedule) for ACT/* bonds and Thirty360(USA)
-#     for 30/360 bonds. Both reproduce our w (DSC/E) and 1/f per full period.
+#     for 30/360 bonds. ISMA reproduces our w (DSC/E) and exactly 1 per full period. Thirty360
+#     does so ONLY when every remaining period has exactly 360/f 30/360-days; otherwise see
+#     known difference 6. (An earlier version of this comment claimed Thirty360 always
+#     reproduces our period count, and the tests capped 30/360 maturities at the 27th, which
+#     hid the cases where it does not.)
 #
-# KNOWN DIFFERENCES (investigated; both documented in README):
+# KNOWN DIFFERENCES (investigated; all documented in README):
 #   1. QuantLib discounts to ADJUSTED payment dates; we discount to unadjusted coupon dates
 #      (street convention: a holiday roll does not move the price). Price checks therefore
 #      use UNADJUSTED bonds; adjusted payment dates are still checked in the schedule test.
@@ -124,14 +128,21 @@ def test_isma_matches_quantlib_inside_a_reference_period():
 #      own regular grid (ICMA quasi-coupon dates). See test_stub_notional_start_follows_the_bond_grid.
 #   5. DV01: ours is first order (D_mod x dirty x 1bp). QuantLib's basisPointValue adds the
 #      convexity term (C x dirty x bp^2 / 2) and has the opposite sign. See test_risk_measures.
+#   6. 30/360 discount time. QuantLib's yield discount time is the day-count year fraction:
+#      a period of 29 30/360-days (e.g. 29 Jan -> 28 Feb with maturity on the 29th) counts as
+#      29/30 of a monthly period. We count each coupon period as exactly one (street / SIA
+#      convention, as in Excel PRICE). Coupon amounts agree; only discounting differs, by up
+#      to ~0.3 per 100 on long monthly bonds. test_dirty_price_matches_quantlib reproduces
+#      QuantLib's price exactly with its time rule for every such case; pinned in
+#      test_known_difference_6_monthly_30_360_maturity_on_the_29th.
 # =====================================================================================
 
 from bondengine.calendar import BusinessDayConvention as BDC, HolidayCalendar, load_calendars
-from bondengine.cashflows import accrued_interest, cash_flows
+from bondengine.cashflows import accrued_interest, cash_flows, remaining_flows
 from bondengine.daycount import thirty_360_us_days
-from bondengine.decimal_ctx import quantize
+from bondengine.decimal_ctx import engine_context, quantize
 from bondengine.instruments import BondSpec, CouponRule
-from bondengine.pricing import dirty_price_unrounded
+from bondengine.pricing import dirty_price_unrounded, flow_times
 from bondengine.schedule import build_schedule, grid_date
 
 from conftest import DATA_DIR
@@ -167,14 +178,12 @@ def rel_close(ours: Decimal, theirs: float, tol=AMOUNT_REL_TOL) -> bool:
     return abs(ours - theirs) <= tol * max(Decimal(1), abs(theirs))
 
 
-def random_bond(rng, *, unadjusted=False, thirty_360_days_le_27=False):
+def random_bond(rng, *, unadjusted=False):
     frequency = rng.choice([1, 2, 4, 12])
     dc = rng.choice(list(DC))
     maturity = date(2005, 1, 1) + timedelta(days=rng.randrange(0, 365 * 55))
     eom = False
-    if dc is DC.THIRTY_360_US and thirty_360_days_le_27:
-        maturity = maturity.replace(day=min(maturity.day, 27))   # 28 Feb is "last of Feb" in 30/360
-    elif rng.random() < 0.3:
+    if rng.random() < 0.3:
         maturity = maturity.replace(day=days_in_month(maturity.year, maturity.month))
         eom = True
     issue = maturity - timedelta(days=rng.randrange(20, 365 * 30))
@@ -286,25 +295,90 @@ def test_accrued_interest_matches_quantlib():
     assert compared > N_BONDS * 3
 
 
+def quantlib_30_360_times(spec, flows, settle):
+    """QuantLib's discount times for a 30/360 yield day counter, re-implemented to test the
+    diagnosis of known difference 6 (CashFlows::npv -> getStepwiseDiscountTime): the first
+    coupon is (E - A)/360 years, each later coupon adds its period's 30/360 days / 360.
+    Converted to coupon periods (x f). Ours counts every coupon period as exactly 1."""
+    times, t = [], Decimal(0)
+    for k, cf in enumerate(remaining_flows(flows, settle)):
+        p = cf.period
+        days = thirty_360_us_days(p.accrual_start, p.accrual_end)
+        if k == 0:
+            days -= thirty_360_us_days(p.accrual_start, settle)
+        t += Decimal(days) * spec.frequency / 360
+        times.append((cf.amount, t))
+    return times
+
+
+def price_from_times(spec, times, ytm):
+    with engine_context():
+        base = 1 + ytm / spec.frequency
+        return sum(a * base ** -t for a, t in times)
+
+
 def test_dirty_price_matches_quantlib():
+    # Every bond and settlement is compared. Where QuantLib's 30/360 discount times differ from
+    # our period count (known difference 6), we assert instead that QuantLib's price equals our
+    # flows discounted at QuantLib's own times: the WHOLE gap is the time convention.
     rng = random.Random(SEED + 4)
-    worst = Decimal(0)
+    worst = worst_gap = Decimal(0)
+    explained = 0
     for _ in range(N_BONDS):
-        spec = random_bond(rng, unadjusted=True, thirty_360_days_le_27=True)
-        flows = cash_flows(spec, build_schedule(spec, CAL))
+        spec = random_bond(rng, unadjusted=True)
+        schedule = build_schedule(spec, CAL)
+        flows = cash_flows(spec, schedule)
         bond, yield_dc = ql_bond(spec)
         for _ in range(3):
             settle = spec.issue_date + timedelta(days=rng.randrange(0, (spec.maturity_date - spec.issue_date).days))
             ytm = Decimal(rng.randrange(-200, 1500)) / 10000
+            if not comparable_with_quantlib(spec, schedule):
+                continue    # QuantLib cannot express these coupons; the coupon test asserts rate/f
             ql.Settings.instance().evaluationDate = qd(settle)
-            theirs = (ql.BondFunctions.cleanPrice(bond, float(ytm), yield_dc, ql.Compounded,
-                                                  QL_FREQ[spec.frequency], qd(settle))
-                      + bond.accruedAmount(qd(settle)))
+            theirs = Decimal(repr(ql.BondFunctions.cleanPrice(bond, float(ytm), yield_dc, ql.Compounded,
+                                                              QL_FREQ[spec.frequency], qd(settle))
+                                  + bond.accruedAmount(qd(settle))))
             ours = dirty_price_unrounded(spec, flows, settle, ytm)
-            diff = abs(ours - Decimal(repr(theirs)))
+            if spec.day_count is DC.THIRTY_360_US:
+                ql_times = quantlib_30_360_times(spec, flows, settle)
+                if [t for _, t in ql_times] != [t for _, t in flow_times(spec, flows, settle)]:
+                    model = price_from_times(spec, ql_times, ytm)
+                    assert abs(model - theirs) <= PRICE_TOL, (spec, settle, ytm, model, theirs)
+                    worst_gap = max(worst_gap, abs(ours - theirs))
+                    explained += 1
+                    continue
+            diff = abs(ours - theirs)
             worst = max(worst, diff)
             assert diff <= PRICE_TOL, (spec, settle, ytm, ours, theirs)
-    print(f"worst |dirty - QuantLib| = {worst:.2e} per 100")
+    assert explained > 0
+    print(f"worst |dirty - QuantLib| = {worst:.2e} per 100; {explained} cases of known difference 6 "
+          f"(largest gap {worst_gap:.4f}), each reproduced exactly by QuantLib's time rule")
+
+
+def test_known_difference_6_monthly_30_360_maturity_on_the_29th():
+    # The review's term sheet: monthly, 30/360 US, maturity on the 29th, no EOM rule. Coupon
+    # amounts agree with QuantLib exactly; only discounting differs. Jan 29 -> Feb 28 and
+    # Feb 28 -> Mar 29 are 29 30/360-days each, so QuantLib discounts those periods as 29/30 of
+    # a period. Street convention (SIA, Excel PRICE, ours) counts each coupon period as one.
+    spec = BondSpec(bond_id="KD6", face="100", coupon_rate="0.08", issue_date=date(2024, 3, 29),
+                    maturity_date=date(2054, 3, 29), frequency=12, day_count=DC.THIRTY_360_US,
+                    business_day_convention=BDC.UNADJUSTED)
+    settle, ytm = date(2026, 12, 7), Decimal("0.10")
+    flows = cash_flows(spec, build_schedule(spec, CAL))
+    bond, yield_dc = ql_bond(spec)
+    ql.Settings.instance().evaluationDate = qd(settle)
+    for ours_cf, theirs_cf in zip(remaining_flows(flows, settle), bond.cashflows()[-len(remaining_flows(flows, settle)) - 1:]):
+        assert rel_close(ours_cf.coupon, theirs_cf.amount())
+    theirs = Decimal(repr(ql.BondFunctions.cleanPrice(bond, float(ytm), yield_dc, ql.Compounded,
+                                                      ql.Monthly, qd(settle))
+                          + bond.accruedAmount(qd(settle))))
+    ours = dirty_price_unrounded(spec, flows, settle, ytm)
+    assert abs(ours - theirs) > Decimal("0.05")                    # a material difference...
+    assert abs(price_from_times(spec, quantlib_30_360_times(spec, flows, settle), ytm)
+               - theirs) <= PRICE_TOL                              # ...fully explained
+    # and ours is exactly the period-count formula: w = (E - A)/E, then whole periods
+    w = flow_times(spec, flows, settle)[0][1]
+    assert [t - w for _, t in flow_times(spec, flows, settle)] == list(range(len(remaining_flows(flows, settle))))
 
 
 def test_settlement_between_early_payment_and_coupon_date():
@@ -337,21 +411,31 @@ def test_stub_notional_start_follows_the_bond_grid():
     assert ql.as_fixed_rate_coupon(bond.cashflows()[0]).referencePeriodStart() == ql.Date(28, 8, 2041)
 
 
+def known_difference_6(spec, flows, settle) -> bool:
+    """QuantLib's 30/360 discount times differ from our period count (see the price test)."""
+    return (spec.day_count is DC.THIRTY_360_US
+            and [t for _, t in quantlib_30_360_times(spec, flows, settle)]
+            != [t for _, t in flow_times(spec, flows, settle)])
+
+
 def test_yield_from_clean_price_matches_quantlib():
     # Same bonds as the price check. Each engine solves for the yield from the SAME 10-decimal
     # clean quote. Tolerance: 1e-10 on the yield, widened only where the price barely moves
     # with yield (very short bonds), to the yield change worth 1e-9 of price.
-    from bondengine.pricing import flow_times, price_flows
+    from bondengine.pricing import price_flows
     from bondengine.yield_solver import solve_yield
     rng = random.Random(SEED + 5)
     worst = Decimal(0)
     compared = 0
-    for _ in range(N_BONDS):
-        spec = random_bond(rng, unadjusted=True, thirty_360_days_le_27=True)
-        flows = cash_flows(spec, build_schedule(spec, CAL))
+    while compared < N_BONDS:      # skipped cases are replaced, so coverage stays at N_BONDS
+        spec = random_bond(rng, unadjusted=True)
+        schedule = build_schedule(spec, CAL)
+        flows = cash_flows(spec, schedule)
         bond, yield_dc = ql_bond(spec)
         settle = spec.issue_date + timedelta(days=rng.randrange(0, (spec.maturity_date - spec.issue_date).days))
         if all(t == 0 for _, t in flow_times(spec, flows, settle)):
+            continue
+        if known_difference_6(spec, flows, settle) or not comparable_with_quantlib(spec, schedule):
             continue
         true_y = Decimal(rng.randrange(-200, 1500)) / 10000
         clean = price_flows(spec, flows, settle, true_y).clean
@@ -368,7 +452,6 @@ def test_yield_from_clean_price_matches_quantlib():
         worst = max(worst, diff if tol == Decimal("1e-10") else Decimal(0))
         assert diff <= tol, (spec, settle, clean, ours, theirs, tol)
         compared += 1
-    assert compared > N_BONDS * 0.95
     print(f"compared {compared} yields; worst |ytm - QuantLib| (normal-slope bonds) = {worst:.2e}")
 
 
@@ -376,16 +459,18 @@ def test_risk_measures_match_quantlib():
     # QuantLib's Macaulay / Modified duration, convexity and basis-point value on the same
     # bonds as the price check. Relative tolerance 1e-9 (QuantLib works in doubles).
     from bondengine.analytics import risk_measures_unrounded
-    from bondengine.pricing import flow_times
     rng = random.Random(SEED + 6)
     worst = Decimal(0)
     compared = 0
-    for _ in range(N_BONDS):
-        spec = random_bond(rng, unadjusted=True, thirty_360_days_le_27=True)
-        flows = cash_flows(spec, build_schedule(spec, CAL))
+    while compared < N_BONDS:      # skipped cases are replaced, so coverage stays at N_BONDS
+        spec = random_bond(rng, unadjusted=True)
+        schedule = build_schedule(spec, CAL)
+        flows = cash_flows(spec, schedule)
         bond, yield_dc = ql_bond(spec)
         settle = spec.issue_date + timedelta(days=rng.randrange(0, (spec.maturity_date - spec.issue_date).days))
         if all(t == 0 for _, t in flow_times(spec, flows, settle)):
+            continue
+        if known_difference_6(spec, flows, settle) or not comparable_with_quantlib(spec, schedule):
             continue
         y = Decimal(rng.randrange(-200, 1500)) / 10000
         ql.Settings.instance().evaluationDate = qd(settle)
@@ -409,5 +494,4 @@ def test_risk_measures_match_quantlib():
             worst = max(worst, rel)
             assert rel <= Decimal("1e-9"), (name, spec, settle, y, ours[name], t)
         compared += 1
-    assert compared > N_BONDS * 0.95
     print(f"compared {compared} bonds x 4 measures; worst relative diff = {worst:.2e}")

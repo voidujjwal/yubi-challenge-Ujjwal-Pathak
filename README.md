@@ -179,7 +179,7 @@ each get their own cache, set up by the pool initializer.
   February and 31st rules, negative yields, zero coupons, impossible dates, float inputs,
   unreachable prices, unknown conventions. Each must raise its typed error.
 
-### Five known differences from QuantLib
+### Six known differences from QuantLib
 
 We investigated each against the convention's definition, and each is pinned by a test.
 
@@ -199,6 +199,15 @@ We investigated each against the convention's definition, and each is pinned by 
 5. **DV01.** QuantLib's `basisPointValue` is second order (−D·P·bp + ½C·P·bp²) and has the opposite
    sign. Ours is first order, as specified. They agree to 4e-14 once the convexity term is
    removed.
+6. **30/360 discount time.** For 30/360 bonds, QuantLib's discount time is the day-count year
+   fraction, so a period of 29 30/360-days (29 Jan → 28 Feb with maturity on the 29th) counts as
+   29/30 of a monthly period. We count each coupon period as exactly one, which is the street
+   (SIA) convention used by Excel `PRICE`. Coupon amounts agree exactly; only discounting
+   differs. In the cross-check this affects 226 of 1,200 cases, by up to 0.31 per 100 on long
+   monthly bonds. Re-implementing QuantLib's time rule reproduces its price to 1e-9 in every
+   case, so the whole gap is this one convention. An earlier version of the test capped 30/360
+   maturities at the 27th, which hid these cases, and its comment wrongly claimed QuantLib
+   matched our period count.
 
 ## Performance
 
@@ -279,4 +288,4 @@ and these are the real ones, with diagnosis and fix:
 
 Times the engine was right and the AI's expectation was wrong, kept as investigations:
 - With 30/360 and zero time to payment, the price is flat in that period.
-- The five QuantLib differences above.
+- The six QuantLib differences above.

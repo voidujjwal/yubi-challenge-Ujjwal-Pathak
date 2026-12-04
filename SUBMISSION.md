@@ -29,7 +29,7 @@ Pure standard-library modules: spec → schedule → cash flows → price/yield 
 - **Invariants (Hypothesis):** clean + accrued = dirty exactly; price strictly falls with yield
   (unique yield); price↔yield round trip; durations equal numerical derivatives.
 - **Checks:** seven hand-worked golden bonds, Excel's `PRICE` example, QuantLib 1.44 (price to
-  1.1e-11, yield to 5e-13). Five QuantLib differences were investigated and pinned (README).
+  1.1e-11, yield to 5e-13). Six QuantLib differences were investigated and pinned (README).
 - **Concurrency:** workers share nothing; results return in input order; the bench asserts
   parallel = serial.
 - **Edges/adversarial:** stubs, month-ends, 30/360 February, negative yields, zero coupons,
