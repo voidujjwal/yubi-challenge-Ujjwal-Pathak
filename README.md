@@ -8,8 +8,8 @@ independent oracle.
 
 ```bash
 make install   # uv sync --frozen: Python 3.12.15 venv, pinned test tools from uv.lock
-make test      # 243 tests: golden, QuantLib cross-check, Hypothesis, edge, adversarial, hostile
-make run       # end-to-end demo: sample data, hostile data, a seeded 10,000-bond market (~2 s)
+make test      # 271 tests: golden, QuantLib cross-check, Hypothesis, edge, adversarial, hostile
+make run       # end-to-end demo: sample data, hostile data, a seeded 10,000-bond market (~1 s)
 make bench     # 100,000-bond benchmark -> out/bench_results.{md,json}
 ```
 
@@ -21,6 +21,26 @@ docker run --rm yubi-bondengine                                  # the demo (`ma
 docker run --rm yubi-bondengine pytest                           # the test suite
 docker run --rm yubi-bondengine python -m bondengine bench       # the benchmark
 ```
+
+## Web UI: live pricing
+
+`web/` is a Next.js page (Tailwind, Motion, Recharts) on top of the engine.
+- **The form.** You enter a term sheet and a yield or clean price, or pick a preset (zero
+  coupon, monthly short stub, negative yield, a distressed price quote).
+- **What it shows.** Prices, risk and demand, a price–yield chart with an
+  approximation-error view, the cash flows with their present values, and each flow's share
+  of the duration.
+- **Behind it.** `web/api/price.py`, a Vercel Python function with no dependencies, wraps
+  `bondengine/webapi.py`, which calls `batch.analyse`, the same function every CSV row uses.
+- **Exactness.** Numbers travel as strings and are parsed with `parse_float=Decimal`, so the
+  page shows the engine's exact digits. `tests/test_webapi.py` checks they match the CSV
+  path.
+
+```bash
+cd web && npm install && npm run dev      # http://localhost:3000 (starts the Python API too)
+```
+
+Deployment notes, including the part not yet verified on Vercel, are in `web/README.md`.
 
 ## Command line
 
@@ -183,6 +203,7 @@ src/bondengine/
   elasticity.py    demand response, validity band, E estimator
   batch.py         quote batches: caches, grouping, process pool, error rows, input order kept
   generator.py     seeded random bonds, markets and orders
+  webapi.py        JSON in/out for the web page: exact string numbers, typed HTTP errors
   io.py, cli.py    CSV formats and the command line
   bench.py         benchmark
 ```
@@ -391,6 +412,7 @@ and these are the real ones, with diagnosis and fix:
 | 30 | small slips while writing the throughput pass: a sliced generator expression (`TypeError` at import), test error codes guessed (`MALFORMED_NUMBER`) instead of the engine's real ones, and a test floor (25% priced rows) the data did not meet | re-reading the diff before running; checking the codes against the source; the first test run | list; the real codes; a 10% floor, set after printing the per-code row counts |
 | 31 | **precision leak**: while making `times` lazy, the AI moved `amounts = tuple(cf.amount …)` out of the `engine_context()` block. `CashFlow.amount` is a property that adds, so the final flow was rounded at Python's default 28 digits instead of 34 | the byte-for-byte comparison: 4 of 10 files differed, residuals in the 17th digit and one DV01 at the 10th decimal (…938 → …937); all 240 tests then in the suite still passed | line moved back; new test prices everything under a caller context of 5 digits rounding down, and fails on the leaky version |
 | 32 | **memory regression**: the first version of the new cache kept one settled view per term sheet, so every view outlived its group and the traced peak at 100k rows rose from 343 MB to 501 MB | re-measuring memory for this README before quoting it | one view slot per cache: rows arrive grouped, so the hit rate is unchanged; peak back to 342 MB |
+| 33 | first draft of the web UI: the four 10-decimal price tiles overlapped at a 1,024 px window, and the price–yield chart drew three curves (exact, duration, duration + convexity) so close that the dotted line made the exact one look grey and the chart said nothing | rendering the page and looking at it | tiles wrap; the chart gained an approximation-error view, with the errors computed in Decimal by the API |
 
 Times the engine was right and the AI's expectation was wrong, kept as investigations:
 - With 30/360 and zero time to payment, the price is flat in that period.
