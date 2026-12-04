@@ -22,6 +22,10 @@ class UnknownConventionError(BondEngineError, ValueError):
     """A day-count, business-day convention or calendar name is not recognised."""
 
 
+class UnknownBondError(BondEngineError, ValueError):
+    """A quote refers to a bond_id that is not in the bond file (or is duplicated there)."""
+
+
 class InvalidMarketDataError(BondEngineError, ValueError):
     """A yield or price input is unusable (e.g. yield <= -frequency, so 1 + y/f <= 0)."""
 
