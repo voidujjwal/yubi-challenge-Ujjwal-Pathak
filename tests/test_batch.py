@@ -147,3 +147,43 @@ def test_unexpected_exception_is_contained_as_internal_error_row(monkeypatch):
     rows = price_batch({"A": SPEC}, [Quote("A", "2023-09-01", "YIELD", "0.05")] * 2, CALS)
     assert [r.error_type for r in rows] == ["InternalError", "InternalError"]
     assert "KeyError" in rows[0].error_message
+
+
+# ---- Issue 2: mathematically valid but economically absurd results must not be "OK" ----
+
+def _one(quote_type, value, spec=SPEC):
+    return price_batch({"A": spec}, [Quote("A", "2023-09-01", quote_type, value)], CALS)[0]
+
+
+@pytest.mark.parametrize("quote_type, value, error", [
+    ("YIELD", "1e6", "InvalidMarketDataError"),          # was OK with clean price -1.06
+    ("YIELD", "-1.99", "InvalidMarketDataError"),        # was a crash / ~2e13 price
+    ("YIELD", "1.000001", "InvalidMarketDataError"),     # just above the market range
+    ("YIELD", "-0.100001", "InvalidMarketDataError"),    # just below it
+    ("CLEAN_PRICE", "0", "NoYieldSolutionError"),        # was OK at a 1,011% yield
+    ("CLEAN_PRICE", "1e9", "NoYieldSolutionError"),      # was YieldNotConvergedError
+    ("CLEAN_PRICE", "-500", "NoYieldSolutionError"),
+])
+def test_quotes_outside_the_market_range_are_rejected(quote_type, value, error):
+    row = _one(quote_type, value)
+    assert row.result is None and row.error_type == error, row
+
+
+@pytest.mark.parametrize("ytm", ["-0.10", "1.00", "0"])
+def test_market_range_bounds_are_inclusive(ytm):
+    row = _one("YIELD", ytm)
+    assert row.result is not None and row.result.clean_price > 0
+    back = _one("CLEAN_PRICE", str(row.result.clean_price))
+    assert back.result is not None and abs(back.result.ytm - Decimal(ytm)) < Decimal("1e-9")
+
+
+@pytest.mark.parametrize("field, value", [("coupon_rate", "1.0000001"), ("coupon_rate", "1e400"),
+                                          ("face", "1e15000"), ("face", "1.000001e15")])
+def test_term_sheet_bounds(field, value):
+    from bondengine.errors import InvalidBondSpecError
+    with pytest.raises(InvalidBondSpecError):
+        make_spec(**{field: value})
+
+
+def test_term_sheet_bounds_are_inclusive():
+    make_spec(coupon_rate="1", face="1e15")

@@ -33,9 +33,10 @@ from .cashflows import accrued_interest, cash_flows
 from .dates import parse_date
 from .decimal_ctx import engine_context, quantize
 from .elasticity import DEFAULT_ELASTICITY, demand_response
-from .errors import (BondEngineError, InternalError, NumericalError, UnknownBondError,
-                     UnknownConventionError)
+from .errors import (BondEngineError, InternalError, InvalidMarketDataError, NumericalError,
+                     UnknownBondError, UnknownConventionError)
 from .instruments import BondSpec
+from .limits import YIELD_MAX, YIELD_MIN
 from .pricing import PriceResult, price_flows, to_rate
 from .schedule import build_schedule
 from .yield_solver import solve_yield
@@ -98,12 +99,16 @@ def analyse(spec: BondSpec, flows: tuple, settlement: date, quote_type: QuoteTyp
     CLEAN_PRICE quote: the quote is the truth, so clean = the quote (rounded to 1e-10) and
     dirty = clean + accrued (exact). The solved yield (which re-prices to within the solver's
     1e-8 residual) drives the analytics.
+    Both quote types are held to the market yield range in limits.py.
     """
     if quote_type is QuoteType.YIELD:
         ytm, iterations = to_rate(value), 0
+        if not YIELD_MIN <= ytm <= YIELD_MAX:
+            raise InvalidMarketDataError(
+                f"yield {ytm} is outside the market range [{YIELD_MIN}, {YIELD_MAX}]")
         price = price_flows(spec, flows, settlement, ytm)
     else:
-        solved = solve_yield(spec, flows, settlement, value)
+        solved = solve_yield(spec, flows, settlement, value, bounds=(YIELD_MIN, YIELD_MAX))
         ytm, iterations = solved.ytm, solved.iterations
         clean = quantize(Decimal(value))
         accrued = solved.price.accrued

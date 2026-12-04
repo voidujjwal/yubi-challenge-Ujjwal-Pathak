@@ -10,6 +10,7 @@ from .calendar import BusinessDayConvention
 from .dates import parse_date
 from .daycount import DayCount
 from .errors import InvalidBondSpecError, UnknownConventionError
+from .limits import COUPON_RATE_MAX, FACE_MAX
 
 ALLOWED_FREQUENCIES = (1, 2, 4, 12)
 
@@ -85,10 +86,11 @@ class BondSpec:
         except (TypeError, ValueError):
             raise InvalidBondSpecError(f"frequency: not an integer: {self.frequency!r}") from None
 
-        if self.face <= 0:
-            raise InvalidBondSpecError(f"{self.bond_id}: face must be positive, got {self.face}")
-        if self.coupon_rate < 0:
-            raise InvalidBondSpecError(f"{self.bond_id}: coupon_rate must be >= 0, got {self.coupon_rate}")
+        if not 0 < self.face <= FACE_MAX:
+            raise InvalidBondSpecError(f"{self.bond_id}: face must be in (0, {FACE_MAX}], got {self.face}")
+        if not 0 <= self.coupon_rate <= COUPON_RATE_MAX:
+            raise InvalidBondSpecError(
+                f"{self.bond_id}: coupon_rate must be in [0, {COUPON_RATE_MAX}], got {self.coupon_rate}")
         if self.frequency not in ALLOWED_FREQUENCIES:
             raise InvalidBondSpecError(
                 f"{self.bond_id}: frequency must be one of {ALLOWED_FREQUENCIES}, got {self.frequency}")

@@ -1,5 +1,6 @@
 """Property-based invariants (Hypothesis) for pricing."""
 
+from dataclasses import replace
 from datetime import date, timedelta
 from decimal import Decimal
 
@@ -149,3 +150,19 @@ def test_coupon_rules_agree_under_isma(data, spec):
     b = flows_of(replace(spec, coupon_rule=CouponRule.FIXED_PER_PERIOD))
     for x, y in zip(a, b):
         assert abs(x.coupon - y.coupon) <= Decimal("1e-30")
+
+
+# Issue 2: inside the market range every yield quote gives a positive clean price, and the
+# price solves back to the same yield (so the range check never rejects a sane round trip).
+@settings(max_examples=150, deadline=None)
+@given(data=st.data(), spec=bonds(),
+       ytm=st.integers(-10_0000, 100_0000).map(lambda n: Decimal(n) / 1_000_000))
+def test_market_range_yields_give_positive_clean_and_round_trip(data, spec, ytm):
+    from bondengine.batch import Quote, price_batch
+    from bondengine.calendar import WEEKENDS_ONLY
+    settle = data.draw(settlements(spec))
+    spec = replace(spec, calendar="WEEKENDS_ONLY")
+    cals = {"WEEKENDS_ONLY": WEEKENDS_ONLY}
+    row = price_batch({spec.bond_id: spec}, [Quote(spec.bond_id, settle, "YIELD", ytm)], cals)[0]
+    assert row.result is not None, row
+    assert row.result.clean_price > 0

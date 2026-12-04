@@ -79,10 +79,17 @@ def _price_and_slope(amounts, times, f: float, y: float):
     return price, slope
 
 
-def _bracket(amounts, times, f: float, target: float):
+def _bracket(amounts, times, f: float, target: float, bounds=None):
     def g(y):
         return _price_and_slope(amounts, times, f, y)[0] - target
 
+    if bounds is not None:          # market range: the root must lie inside it, or no answer
+        lo, hi = bounds
+        if g(hi) > 0:
+            raise NoYieldSolutionError(f"price {target} needs a yield above {hi:.0%}")
+        if g(lo) < 0:
+            raise NoYieldSolutionError(f"price {target} needs a yield below {lo:.0%}")
+        return lo, hi
     hi = 1.0
     while g(hi) > 0:
         hi *= 4
@@ -96,8 +103,8 @@ def _bracket(amounts, times, f: float, target: float):
     return f * (base - 1), hi
 
 
-def _solve_float(amounts, times, f: float, target: float, guess: float, max_iter: int):
-    lo, hi = _bracket(amounts, times, f, target)
+def _solve_float(amounts, times, f: float, target: float, guess: float, max_iter: int, bounds=None):
+    lo, hi = _bracket(amounts, times, f, target, bounds)
     y = guess if lo < guess < hi else (lo + hi) / 2
     for iteration in range(1, max_iter + 1):
         price, slope = _price_and_slope(amounts, times, f, y)
@@ -119,7 +126,9 @@ def _solve_float(amounts, times, f: float, target: float, guess: float, max_iter
 
 
 def solve_yield(spec: BondSpec, flows: tuple, settlement: date, clean_price, *,
-                max_iter: int = MAX_ITER) -> YieldResult:
+                max_iter: int = MAX_ITER, bounds: tuple | None = None) -> YieldResult:
+    """bounds=(y_min, y_max) as Decimals restricts the answer to that range (the batch passes
+    the market range, see limits.py); None searches the whole mathematical domain."""
     clean = _to_price(clean_price)
     with engine_context():
         target = clean + accrued_interest(spec, flows, settlement)
@@ -132,8 +141,9 @@ def solve_yield(spec: BondSpec, flows: tuple, settlement: date, clean_price, *,
 
     amounts = [float(a) for a, _ in pairs]
     times = [float(t) for _, t in pairs]
+    fbounds = None if bounds is None else (float(bounds[0]), float(bounds[1]))
     y, iterations = _solve_float(amounts, times, float(spec.frequency), float(target),
-                                 guess=float(spec.coupon_rate), max_iter=max_iter)
+                                 guess=float(spec.coupon_rate), max_iter=max_iter, bounds=fbounds)
 
     # Decimal verdict.
     with engine_context():
@@ -142,6 +152,9 @@ def solve_yield(spec: BondSpec, flows: tuple, settlement: date, clean_price, *,
     if abs(residual) > RESIDUAL_TOL:
         raise YieldNotConvergedError(
             f"yield {ytm} re-prices {residual} away from the target (tolerance {RESIDUAL_TOL})")
+    if bounds is not None and not bounds[0] <= ytm <= bounds[1]:
+        # float sign test at a bound was within rounding of the bound itself: decide in Decimal
+        raise NoYieldSolutionError(f"price needs yield {ytm}, outside [{bounds[0]}, {bounds[1]}]")
     return YieldResult(ytm=ytm, price=price_flows(spec, flows, settlement, ytm),
                        iterations=iterations, residual=residual)
 
