@@ -43,7 +43,12 @@ def to_decimal(value) -> Decimal:
     return Decimal(value)
 
 
+# quantize() passes its context explicitly instead of entering one: the same prec, rounding
+# and traps, without a localcontext() per call (it runs ~10 times per priced quote). A
+# private copy, so the flags it collects never leak into ENGINE_CONTEXT or its copies.
+_QUANTIZE_CONTEXT = ENGINE_CONTEXT.copy()
+
+
 def quantize(value: Decimal) -> Decimal:
     """Round a reported value to OUTPUT_QUANTUM with the engine's rounding mode."""
-    with engine_context():
-        return value.quantize(OUTPUT_QUANTUM)
+    return value.quantize(OUTPUT_QUANTUM, context=_QUANTIZE_CONTEXT)

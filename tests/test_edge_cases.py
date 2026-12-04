@@ -113,3 +113,13 @@ def test_buyer_settling_the_day_after_a_rolled_coupon_pays_one_day_accrued(calen
     assert remaining_flows(flows, settle)[0].period.accrual_end == date(2025, 12, 15)
     # Period 15 Jun -> 15 Dec 2025 is 183 days: accrued = 5 * 1/366
     assert quantize(accrued_interest(spec, flows, settle)) == quantize(Decimal(5) / 366)
+
+
+def test_quantize_keeps_the_engine_traps_and_leaves_the_engine_context_clean():
+    from decimal import Decimal, InvalidOperation
+    from bondengine.decimal_ctx import ENGINE_CONTEXT, quantize
+    assert quantize(Decimal("2.00000000005")) == Decimal("2.0000000000")      # half-even
+    assert quantize(Decimal("2.00000000015")) == Decimal("2.0000000002")
+    with pytest.raises(InvalidOperation):          # 1e30 at 10 decimals needs 41 > 34 digits
+        quantize(Decimal("1e30"))
+    assert not any(ENGINE_CONTEXT.flags.values())
