@@ -33,8 +33,10 @@ Pure standard-library modules: spec → schedule → cash flows → price/yield 
 - **Concurrency:** workers share nothing; results return in input order; the bench asserts
   parallel = serial.
 - **Edges/adversarial:** stubs, month-ends, 30/360 February, negative yields, zero coupons,
-  settlement one day before maturity; impossible dates, floats and unreachable prices raise
-  typed errors.
+  settlement one day before maturity. A hostile dataset (NaN prices, maturity before issue,
+  zero frequency, duplicate ids, 1e400 inputs…) is part of `make run`: 50 of 55 rows rejected,
+  each with its stated class and reason code (`REJECTED_INVALID_MATURITY 2`). Yields must lie
+  in −10%…100%; arithmetic blow-ups and bugs become error rows, never a dead batch.
 
 ## 6. Empirical Benchmarks (with environment)
 `make bench`: 100,000 bonds, seed 12345.
@@ -61,12 +63,14 @@ cash-flow cache 1.63x; grouping chunks by term sheet lifted the 8-worker speed-u
 
 ## 8. AI Assistance Audit Log
 Tool: Claude Code (Claude Opus 5.5), writing code to my specification; every convention
-(DSC = E − A, coupon rules, elasticity option B, deferring the curve) was my decision. All 22
+(DSC = E − A, coupon rules, elasticity option B, deferring the curve) was my decision. All 27
 recorded AI mistakes are in the README. Key ones:
 - **Wrong money:** position accrued was rounded per 100 before scaling, giving 181.1333333300
   instead of 181.1333333333 (a 1e-10 rounding × 10,000). Fix: scale unrounded, round once.
 - **Silent nonsense:** the elasticity fit accepted identical prices (sxx ≈ 1e-66, not 0), and
   `Decimal(0).ln()` returns −Infinity without raising. Fix: explicit input checks.
+- **Crash:** `price_quote` caught only engine errors, so a 1e400 coupon's `InvalidOperation`
+  killed a whole batch (now contained).
 - **Design flaw:** pool chunks cut in input order made every worker rebuild every schedule; 8
   workers ran slower than 1 at 5k rows. Found by profiling; fixed by grouping by term sheet.
 - **Its own documentation:** the first README draft misdescribed an earlier mistake and quoted

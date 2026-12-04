@@ -8,8 +8,8 @@ independent oracle.
 
 ```bash
 make install   # uv sync --frozen: Python 3.12.15 venv, pinned test tools from uv.lock
-make test      # 208 tests: golden, QuantLib cross-check, Hypothesis, edge, adversarial
-make run       # end-to-end demo on sample data + a seeded 10,000-bond market (~3 s)
+make test      # 232 tests: golden, QuantLib cross-check, Hypothesis, edge, adversarial, hostile
+make run       # end-to-end demo: sample data, hostile data, a seeded 10,000-bond market (~2 s)
 make bench     # 100,000-bond benchmark -> out/bench_results.{md,json}
 ```
 
@@ -42,12 +42,25 @@ day_count (ACT_360 | ACT_365F | THIRTY_360_US | ACT_ACT_ISMA), business_day_conv
 
 **Quotes CSV**: `bond_id, settlement_date, quote_type (YIELD | CLEAN_PRICE), value`.
 
-**Results CSV**: the quote, `status` (`OK` or the error class), ytm, clean, dirty, accrued (per 100
-and for the face), Macaulay and modified duration, convexity, DV01 (per 100 and for the position),
-`qty_change_pct_per_bp`, `linear_valid_bp`, solver iterations, error message. A bad row never stops
-a batch: it becomes an error row with a typed error (`InvalidDateError`, `InvalidBondSpecError`,
-`SettlementError`, `UnknownConventionError`, `UnknownBondError`, `InvalidMarketDataError`,
-`NoYieldSolutionError`, `YieldNotConvergedError`, all subclasses of `BondEngineError`).
+**Results CSV**: the quote, `status` (`OK` or the error class), `error_code`, ytm, clean, dirty,
+accrued (per 100 and for the face), Macaulay and modified duration, convexity, DV01 (per 100 and for
+the position), `qty_change_pct_per_bp`, `linear_valid_bp`, solver iterations, error message.
+
+**Bad rows.** A bad row never stops a batch: it becomes an error row. The *class* says what kind
+of failure it is (`InvalidDateError`, `InvalidBondSpecError`, `SettlementError`,
+`UnknownConventionError`, `UnknownBondError`, `InvalidMarketDataError`, `NoYieldSolutionError`,
+`YieldNotConvergedError`, all subclasses of `BondEngineError`). The `error_code` says exactly which
+rule was broken, for example `INVALID_MATURITY`, `SETTLEMENT_BEFORE_ISSUE`, `DUPLICATE_BOND_ID`,
+`YIELD_OUT_OF_RANGE` or `PRICE_IMPLIES_YIELD_ABOVE_RANGE`. `price` prints `OK n` and one
+`REJECTED_<code> n` line per reason. Two more classes cover what validation should never let
+through: an arithmetic blow-up becomes `NumericalError`, and an unexpected bug becomes
+`InternalError`. Both are error rows, so the batch survives either way.
+
+**Hostile data.** `data/hostile_bonds.csv` and `data/hostile_quotes.csv` (31 bonds, 55 quotes) are
+malformed or absurd on purpose. They include NaN and negative prices, maturity before issue,
+zero, negative or text frequency, unknown conventions, duplicate ids, malformed and impossible
+dates, extreme yields and 1e400 inputs. Each quote row states its `expected_result`. `make run`
+prices them and prints the rejection breakdown, and `tests/test_hostile.py` asserts every row.
 
 Holiday calendars are in `data/holidays.json` (fixed annual dates plus one-off dates).
 
@@ -96,6 +109,22 @@ Macaulay  = Σ (t/f) · PV_t / P          Modified = Macaulay / (1 + y/f)
 Convexity = Σ t(t+1) · PV_t / (f² (1 + y/f)² P)
 DV01      = Modified · P · 0.0001       (first order, per 100; position DV01 = × face/100)
 ```
+
+## Market and term-sheet limits (`limits.py`)
+
+A result can be mathematically right and economically meaningless: a yield of 1e6 gives a clean
+price of −1.06. Such results are refused, not reported as OK.
+
+| limit | value | where it is checked | if broken |
+|---|---|---|---|
+| coupon rate | 0 ≤ c ≤ 100% a year | `BondSpec` | `InvalidBondSpecError` / `INVALID_COUPON_RATE` |
+| face | 0 < face ≤ 1e15 | `BondSpec` | `InvalidBondSpecError` / `INVALID_FACE` |
+| quoted yield | −10% ≤ y ≤ 100% | batch, YIELD quotes | `InvalidMarketDataError` / `YIELD_OUT_OF_RANGE` |
+| solved yield | −10% ≤ y ≤ 100% | batch, CLEAN_PRICE quotes | `NoYieldSolutionError` / `PRICE_IMPLIES_YIELD_*_RANGE` |
+
+The core functions (`price_flows`, `solve_yield`) still accept the whole mathematical domain
+1 + y/f > 0; the market range is a policy applied where quotes enter. A Hypothesis test (3,000
+examples during development) found no yield inside the range that gives a clean price ≤ 0.
 
 ## Elasticity model
 
@@ -178,6 +207,8 @@ each get their own cache, set up by the pool initializer.
 - **Edge and adversarial cases**: settlement on a coupon date or one day before maturity,
   February and 31st rules, negative yields, zero coupons, impossible dates, float inputs,
   unreachable prices, unknown conventions. Each must raise its typed error.
+- **Hostile dataset** (`tests/test_hostile.py`): every row gets its stated class and code with 1
+  and 3 workers, and the results file is byte-identical across worker counts and cache settings.
 
 ### Six known differences from QuantLib
 
@@ -285,6 +316,11 @@ and these are the real ones, with diagnosis and fix:
 | 20 | first Dockerfile ran `uv run`, which rebuilt the project at container start | build/run log | run the venv's Python directly |
 | 21 | profiling script piped through stdin failed under macOS `spawn` | the run failed | script file with a `__main__` guard |
 | 22 | first drafts of this README and SUBMISSION.md misdescribed item 2, quoted a 360 MB memory figure nobody had measured, and claimed Decimal is "about 10x slower" than float, also unmeasured | checked every claim against the transcript and a measurement before committing | corrected; memory now measured (152 MB rows / 701 MB RSS at 100k); the 10x claim removed |
+| 23 | the QuantLib cross-check capped 30/360 maturities at the 27th to make a February mismatch go away, and its comment claimed QuantLib matched our period count | independent review: 16 of 1,743 rows off by up to 0.29 | cap removed; the mismatch is known difference 6, reproduced exactly by QuantLib's own time rule in all 226 cases |
+| 24 | **engine bug**: `price_quote` caught only `BondEngineError`, so `decimal.InvalidOperation` from a 1e400 coupon killed the whole batch before the results file was written | independent review | `NumericalError` / `InternalError` rows; term-sheet limits stop such input earlier |
+| 25 | **spec gap**: no market range, so yield 1e6 → clean −1.06 and clean 0 → 1,011% yield were "OK", and clean 1e9 got the wrong error class | independent review | `limits.py` market range; clean 1e9 is now `NoYieldSolutionError` |
+| 26 | the new market-range property test used `replace` without importing it | the test failed with `NameError` | import added |
+| 27 | the first before/after output comparison ran the old code with default E = −1.5 against `make run` output (fitted E = −1.428), so every row looked changed | the differing column was exactly the elasticity ratio | re-ran with the same command: all values identical; only `solver_iterations` fell on ~2.5% of price quotes |
 
 Times the engine was right and the AI's expectation was wrong, kept as investigations:
 - With 30/360 and zero time to payment, the price is flat in that period.
