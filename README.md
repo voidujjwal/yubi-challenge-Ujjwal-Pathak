@@ -31,6 +31,13 @@ docker run --rm yubi-bondengine python -m bondengine bench       # the benchmark
   taste-skill kit (MIT: the 21 files it uses and its licence are vendored in
   `web/public/assets`). The skill's finish gate passes, with two waivers for the kit's own
   64 px hero button.
+- **Motion and interaction (both pages).** Picking a bond slides the highlight to its row and
+  swaps each figure with a short slide and blur; dragging the yield slider updates them
+  instantly, since the numbers follow your hand. Click any result to copy the exact digits.
+  Buttons and chips press (scale 0.97, 160 ms, one strong ease-out), hover lifts only on
+  devices with a pointer, charts re-draw in 250 ms, and the OS reduced-motion setting keeps the
+  fades and drops the movement. Numbers are never tweened: an in-between value would be a
+  price the engine never produced.
 - **`/test`, the test page.** You enter a term sheet and a yield or clean price, or pick a
   preset (zero coupon, monthly short stub, negative yield, a distressed price quote). It
   shows prices, risk and demand, a price–yield chart with an approximation-error view, the
@@ -422,6 +429,7 @@ and these are the real ones, with diagnosis and fix:
 | 34 | **invented figures**: for the overview's illustrations the AI wrote two intermediate Newton steps (6.1300000000%, 5.6962771804%) and a schedule row the engine never produced | re-reading every number on the page against the API before running any check | each panel rebuilt from `/api/price` output (4 solver steps, final yield, re-priced clean, the real adjusted payment dates) |
 | 35 | the overview at 390 px scrolled sideways: the kit sizes the footer wordmark for 8 letters and "bondengine" has 10; at 1024×768 five open FAQ answers ran past one screen and pushed every later section off the screen grid | the skill's gate (27 FAILs in round 1) and its tablet consistency check | wordmark hand-set for phones; FAQ cut to four, the speed answer moved into the checks list; gate PASS in round 3 |
 | 36 | pruning the vendored kit, a shell loop split no words under zsh and created a directory named `backgrounds.css`, so the page lost a stylesheet (404) | the browser's resource list after the prune | file moved into place; every kept file compared byte for byte with the kit |
+| 37 | the motion pass's "Copied" label sat stacked under each result's name at opacity 0, so the hidden text still overlapped the shown text; and the open cash-flow table pushed the test page 40 px past a 1,024 px window | the skill's gate (`overlap-text`) and measuring the page width after toggling the table | the faded label also turns `visibility: hidden`; the charts column is `minmax(0, 1fr)` |
 
 Times the engine was right and the AI's expectation was wrong, kept as investigations:
 - With 30/360 and zero time to payment, the price is flat in that period.
