@@ -11,6 +11,7 @@ from bondengine.batch import BatchRow, Quote, QuoteType, analyse, price_batch
 from bondengine.calendar import load_calendars
 from bondengine.cashflows import accrued_interest, cash_flows
 from bondengine.decimal_ctx import engine_context, quantize
+from bondengine.errors import InvalidMarketDataError
 from bondengine.generator import generate_market
 from bondengine.io import read_bonds, read_quotes
 from bondengine.pricing import price_from_yield
@@ -221,7 +222,7 @@ def test_mixed_settlements_identical_with_cache_on_off_and_any_worker_count():
     parallel = price_batch(bonds, quotes, CALS, workers=3, use_cache=True, chunk_size=13)
     # repr, not ==: Decimal("1.0") == Decimal("1.00"), and the output must match digit for digit
     assert list(map(repr, fresh)) == list(map(repr, cached)) == list(map(repr, parallel))
-    assert [r.quote for r in parallel] == quotes
+    assert all(p.quote is q for p, q in zip(parallel, quotes))
     ok = [r for r in fresh if r.result is not None]
     assert len(quotes) // 10 < len(ok) < len(quotes)   # priced rows and error rows both present
 
@@ -263,6 +264,25 @@ def test_settled_flows_memo_never_returns_a_stale_value():
     assert first == settle_flows(SPEC, FLOWS, SETTLE).dirty(v1)
     assert second == settle_flows(SPEC, FLOWS, SETTLE).dirty(v2)
     assert again == settle_flows(SPEC, FLOWS, SETTLE).moments(v1) and again[0] == first
+
+
+def test_pool_wire_rows_round_trip_digit_for_digit():
+    from bondengine.batch import PricingResult, _from_wire, _to_wire
+    bonds, quotes = _mixed_settlement_market(seed=3)
+    rows = price_batch(bonds, quotes, CALS)
+    odd = PricingResult(*map(Decimal, ["-0", "1E+2", "0E-10", "1.50", "-3.1400", "1e-34", "7", "8",
+                                       "9", "10", "123456789012345678901234.5678901234"]), None, 0)
+    rows.append(BatchRow(quotes[0], odd))
+    assert any(r.result is None for r in rows) and any(r.result is not None for r in rows)
+    for r in rows:
+        assert repr(_from_wire(r.quote, _to_wire(r))) == repr(r)
+
+
+def test_each_pool_chunk_carries_exactly_the_bonds_it_names():
+    from bondengine.batch import _bonds_for
+    bonds = {"A": SPEC, "B": SPEC, "BAD": InvalidMarketDataError("x")}
+    quotes = [Quote("A", "", "", ""), Quote("BAD", "", "", ""), Quote("ZZZ", "", "", ""), Quote(["A"], "", "", "")]
+    assert _bonds_for(bonds, quotes) == {"A": SPEC, "BAD": bonds["BAD"]}
 
 
 def test_no_result_depends_on_the_callers_decimal_context():

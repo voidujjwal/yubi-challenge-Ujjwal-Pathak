@@ -21,8 +21,12 @@ any result: they only avoid computing the same thing twice.
   * Rows are processed grouped by (term sheet, settlement), serial and parallel alike, so the
     level-2 cache hits even when settlement dates are mixed; results go back in input order.
   * Process pool. Decimal arithmetic holds the GIL, so threads would not run in parallel;
-    separate processes do. Bonds, calendars and settings are sent to each worker once (pool
-    initializer), then quotes are sent in chunks.
+    separate processes do. Calendars and settings go to each worker once (pool initializer).
+    Each chunk of quotes travels with only the bond specs it names: shipping the whole bond
+    table to every worker made the parent pickle it once per worker before any work began.
+  * Compact wire rows. A worker returns each row as one string of its Decimal fields, not
+    as pickled objects, and the parent rebuilds the row around its own Quote. Exact: str()
+    and Decimal() are inverse for every Decimal (digits, exponent and sign kept).
   * Chunks follow the same grouping. Each worker has its own cache, so chunks cut in input
     order made every worker rebuild nearly every schedule; grouped chunks build each schedule
     in about one worker.
@@ -36,6 +40,7 @@ from decimal import Decimal
 from enum import Enum
 from functools import partial
 from operator import attrgetter
+from typing import NamedTuple
 
 from .analytics import risk_settled
 from .calendar import get_calendar
@@ -227,14 +232,50 @@ def price_quote(bonds: dict, quote: Quote, calendars: dict, elasticity: Decimal,
 _WORKER = {}
 
 
-def _init_worker(bonds, calendars, elasticity, use_cache):
-    _WORKER.update(bonds=bonds, calendars=calendars, elasticity=elasticity,
-                   cache={} if use_cache else None)
+def _init_worker(calendars, elasticity, use_cache):
+    _WORKER.update(calendars=calendars, elasticity=elasticity, cache={} if use_cache else None)
 
 
-def _price_chunk(quotes):
+def _bonds_for(bonds: dict, quotes: list) -> dict:
+    """The entries of `bonds` that these quotes look up: a worker needs nothing else."""
+    needed = {}
+    for q in quotes:
+        try:
+            if q.bond_id in bonds:
+                needed[q.bond_id] = bonds[q.bond_id]
+        except TypeError:   # unhashable id: the worker's own lookup fails the same way
+            pass
+    return needed
+
+
+# PricingResult's fields that are always a Decimal, in declaration order; the last two
+# (linear_valid_bp: Decimal | None, solver_iterations: int) travel as they are.
+_WIRE_DECIMALS = attrgetter(*[f.name for f in fields(PricingResult)][:-2])
+
+
+def _to_wire(row: BatchRow) -> tuple:
+    r = row.result
+    if r is None:
+        return None, row.error_type, row.error_code, row.error_message
+    return " ".join(map(str, _WIRE_DECIMALS(r))), r.linear_valid_bp, r.solver_iterations
+
+
+def _from_wire(quote: Quote, wire: tuple) -> BatchRow:
+    head, *rest = wire
+    if head is None:
+        return BatchRow(quote, None, *rest)
+    return BatchRow(quote, PricingResult(*map(Decimal, head.split()), *rest))
+
+
+class _Chunk(NamedTuple):
+    bonds: dict      # only the specs these quotes name
+    quotes: list
+
+
+def _price_chunk(chunk: _Chunk) -> list:
     w = _WORKER
-    return [price_quote(w["bonds"], q, w["calendars"], w["elasticity"], w["cache"]) for q in quotes]
+    return [_to_wire(price_quote(chunk.bonds, q, w["calendars"], w["elasticity"], w["cache"]))
+            for q in chunk.quotes]
 
 
 def _group_key(bonds: dict, quote: Quote):
@@ -267,13 +308,17 @@ def price_batch(bonds: dict, quotes: list, calendars: dict, elasticity: Decimal 
             rows[i] = price_quote(bonds, quotes[i], calendars, elasticity, cache)
         return rows
     chunk_size = chunk_size or max(1, len(order) // (workers * 8))
-    chunks = [[quotes[i] for i in order[k:k + chunk_size]] for k in range(0, len(order), chunk_size)]
+    chunks = []
+    for k in range(0, len(order), chunk_size):
+        part = [quotes[i] for i in order[k:k + chunk_size]]
+        chunks.append(_Chunk(_bonds_for(bonds, part), part))
     with ProcessPoolExecutor(max_workers=workers, initializer=_init_worker,
-                             initargs=(bonds, calendars, elasticity, use_cache)) as pool:
+                             initargs=(calendars, elasticity, use_cache)) as pool:
         slots = iter(order)
         for part in pool.map(_price_chunk, chunks):   # map preserves chunk order
-            for row in part:
-                rows[next(slots)] = row
+            for wire in part:
+                i = next(slots)
+                rows[i] = _from_wire(quotes[i], wire)
     return rows
 
 
