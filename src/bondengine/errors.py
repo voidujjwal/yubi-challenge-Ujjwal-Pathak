@@ -36,3 +36,14 @@ class NoYieldSolutionError(BondEngineError, ArithmeticError):
 
 class YieldNotConvergedError(BondEngineError, ArithmeticError):
     """The solver hit its iteration cap or failed the Decimal residual check."""
+
+
+class NumericalError(BondEngineError, ArithmeticError):
+    """A computation left the representable range (decimal Overflow / InvalidOperation /
+    DivisionByZero), e.g. an input so large that a 34-digit result cannot hold it.
+    The batch converts these into error rows instead of letting them stop the run."""
+
+
+class InternalError(BondEngineError):
+    """An unexpected exception inside the engine: a bug, not bad input. The batch reports it
+    as an error row (type and message preserved) so one row cannot kill the whole run."""

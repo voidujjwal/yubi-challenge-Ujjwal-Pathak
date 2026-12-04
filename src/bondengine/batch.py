@@ -4,6 +4,7 @@ Each quote is one of
     YIELD        value is the yield-to-maturity -> price and analytics
     CLEAN_PRICE  value is the clean price       -> solve the yield, then analytics
 A bad row never stops the batch: its result carries the error type and message instead.
+That includes arithmetic blow-ups (NumericalError) and unexpected bugs (InternalError).
 Results come back in INPUT ORDER regardless of the number of worker processes.
 
 Performance features (measured in the benchmark):
@@ -32,7 +33,8 @@ from .cashflows import accrued_interest, cash_flows
 from .dates import parse_date
 from .decimal_ctx import engine_context, quantize
 from .elasticity import DEFAULT_ELASTICITY, demand_response
-from .errors import BondEngineError, UnknownBondError, UnknownConventionError
+from .errors import (BondEngineError, InternalError, NumericalError, UnknownBondError,
+                     UnknownConventionError)
 from .instruments import BondSpec
 from .pricing import PriceResult, price_flows, to_rate
 from .schedule import build_schedule
@@ -153,6 +155,14 @@ def price_quote(bonds: dict, quote: Quote, calendars: dict, elasticity: Decimal,
         return BatchRow(quote, analyse(spec, flows, settlement, quote_type, quote.value, elasticity))
     except BondEngineError as exc:
         return BatchRow(quote, None, type(exc).__name__, str(exc))
+    # Containment boundary: a bad row becomes an error row, whatever it raised. Validation
+    # should stop bad input first; these two clauses are the safety net behind it.
+    except ArithmeticError as exc:          # decimal Overflow / InvalidOperation / DivisionByZero
+        return BatchRow(quote, None, NumericalError.__name__,
+                        f"arithmetic out of range ({type(exc).__name__}): an input is too large "
+                        f"or too small to price")
+    except Exception as exc:                # a bug: report it loudly, but keep the batch alive
+        return BatchRow(quote, None, InternalError.__name__, f"{type(exc).__name__}: {exc}")
 
 
 # ---- process pool plumbing: state is installed once per worker by the initializer ----

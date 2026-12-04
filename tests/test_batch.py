@@ -110,3 +110,40 @@ def test_out_of_sample_random_markets_price_without_errors(seed):
     assert not failures
     for r in rows:
         assert r.result.clean_price + r.result.accrued_interest == r.result.dirty_price
+
+
+# ---- Issue 1: one poisoned row must not kill the batch ----
+
+POISON_BONDS = (
+    "bond_id,face,coupon_rate,issue_date,maturity_date,frequency,day_count,business_day_convention,calendar,end_of_month,first_coupon_date,coupon_rule\n"
+    "GOOD,100,0.05,2020-06-15,2030-06-15,2,ACT_ACT_ISMA,FOLLOWING,SAMPLE,false,,\n"
+    "HUGECPN,100,1e400,2020-06-15,2030-06-15,2,ACT_ACT_ISMA,FOLLOWING,SAMPLE,false,,\n"
+    "HUGEFACE,1e400,0.05,2020-06-15,2030-06-15,2,ACT_ACT_ISMA,FOLLOWING,SAMPLE,false,,\n")
+POISON_QUOTES = (
+    "bond_id,settlement_date,quote_type,value\n"
+    "GOOD,2025-09-01,YIELD,0.05\n"
+    "HUGECPN,2025-09-01,YIELD,0.05\n"
+    "HUGEFACE,2025-09-01,YIELD,0.05\n"
+    "GOOD,2025-09-01,YIELD,-1.99\n"
+    "GOOD,2025-09-01,CLEAN_PRICE,101.25\n")
+
+
+@pytest.mark.parametrize("workers", [1, 2])
+def test_arithmetic_blowup_becomes_an_error_row_and_the_batch_survives(tmp_path, workers):
+    (tmp_path / "b.csv").write_text(POISON_BONDS)
+    (tmp_path / "q.csv").write_text(POISON_QUOTES)
+    rows = price_batch(read_bonds(tmp_path / "b.csv"), read_quotes(tmp_path / "q.csv"), CALS,
+                       workers=workers, chunk_size=1)
+    assert [r.result is not None for r in rows] == [True, False, False, False, True]
+    assert all(r.error_type and r.error_message for r in rows if r.result is None)
+
+
+def test_unexpected_exception_is_contained_as_internal_error_row(monkeypatch):
+    import bondengine.batch as batch_module
+
+    def broken(*args, **kwargs):
+        raise KeyError("simulated engine bug")
+    monkeypatch.setattr(batch_module, "analyse", broken)
+    rows = price_batch({"A": SPEC}, [Quote("A", "2023-09-01", "YIELD", "0.05")] * 2, CALS)
+    assert [r.error_type for r in rows] == ["InternalError", "InternalError"]
+    assert "KeyError" in rows[0].error_message
