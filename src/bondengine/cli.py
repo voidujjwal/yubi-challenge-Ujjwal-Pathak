@@ -3,6 +3,8 @@
   price       price a bond file against a quote file, write a results CSV
   generate    write a new random bond file and quote file from a seed
   elasticity  fit the price elasticity of demand from an order file
+  demo        what `make run` does: fit E, price the sample data, then a seeded 10,000-bond market
+  bench       throughput and latency benchmark (what `make bench` does)
 """
 
 import argparse
@@ -65,6 +67,30 @@ def cmd_elasticity(args) -> int:
     return 0
 
 
+def cmd_demo(args) -> int:
+    from .batch import default_workers
+    print("== 1. elasticity from sample orders")
+    cmd_elasticity(argparse.Namespace(orders="data/sample_orders.csv"))
+    print("\n== 2. sample bonds and quotes")
+    common = dict(calendars="data/holidays.json", elasticity=str(DEFAULT_ELASTICITY),
+                  fit_elasticity="data/sample_orders.csv", workers=1, no_cache=False)
+    cmd_price(argparse.Namespace(bonds="data/sample_bonds.csv", quotes="data/sample_quotes.csv",
+                                 out="out/results.csv", **common))
+    print(f"\n== 3. out-of-sample market: {args.n:,} new bonds from seed {args.seed}")
+    cmd_generate(argparse.Namespace(n=args.n, seed=args.seed, types=None, out_dir="out/generated"))
+    common["workers"] = default_workers()
+    cmd_price(argparse.Namespace(bonds="out/generated/bonds.csv", quotes="out/generated/quotes.csv",
+                                 out="out/generated/results.csv", **common))
+    return 0
+
+
+def cmd_bench(args) -> int:
+    from .bench import run
+    run(n=args.n, seed=args.seed, workers=args.workers, calendars_path=args.calendars,
+        out_dir=args.out_dir, cache_off_n=min(args.n, args.cache_off_n))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="bondengine", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -93,6 +119,22 @@ def build_parser() -> argparse.ArgumentParser:
     e = sub.add_parser("elasticity", help="fit E from an order file")
     e.add_argument("--orders", default="data/sample_orders.csv")
     e.set_defaults(func=cmd_elasticity)
+
+    d = sub.add_parser("demo", help="end-to-end run on sample + generated data (make run)")
+    d.add_argument("--n", type=int, default=10_000)
+    d.add_argument("--seed", type=int, default=42)
+    d.set_defaults(func=cmd_demo)
+
+    from .batch import default_workers
+    b = sub.add_parser("bench", help="benchmark (make bench)")
+    b.add_argument("--n", type=int, default=100_000)
+    b.add_argument("--seed", type=int, default=12345)
+    b.add_argument("--workers", type=int, default=default_workers())
+    b.add_argument("--cache-off-n", type=int, default=20_000,
+                   help="rows used for the cache on/off comparison")
+    b.add_argument("--calendars", default="data/holidays.json")
+    b.add_argument("--out-dir", default="out")
+    b.set_defaults(func=cmd_bench)
     return parser
 
 
