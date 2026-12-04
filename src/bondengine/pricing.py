@@ -40,13 +40,13 @@ class PriceResult:
 def to_rate(value) -> Decimal:
     """Parse a yield. Floats are refused, like money: pass '0.05' or Decimal('0.05')."""
     if isinstance(value, float):
-        raise InvalidMarketDataError("yields must be str or Decimal, not float")
+        raise InvalidMarketDataError("yields must be str or Decimal, not float", code="INVALID_YIELD")
     try:
         rate = Decimal(value)
     except (InvalidOperation, TypeError, ValueError):
-        raise InvalidMarketDataError(f"not a number: {value!r}") from None
+        raise InvalidMarketDataError(f"not a number: {value!r}", code="INVALID_YIELD") from None
     if not rate.is_finite():
-        raise InvalidMarketDataError(f"yield must be finite, got {value!r}")
+        raise InvalidMarketDataError(f"yield must be finite, got {value!r}", code="INVALID_YIELD")
     return rate
 
 
@@ -55,7 +55,7 @@ def discount_factor_per_period(spec: BondSpec, ytm: Decimal) -> Decimal:
     with engine_context():
         base = 1 + ytm / spec.frequency
         if base <= 0:
-            raise InvalidMarketDataError(f"yield {ytm} gives 1 + y/f = {base} <= 0")
+            raise InvalidMarketDataError(f"yield {ytm} gives 1 + y/f = {base} <= 0", code="YIELD_OUT_OF_RANGE")
         return 1 / base
 
 

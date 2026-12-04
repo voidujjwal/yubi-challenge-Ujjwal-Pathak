@@ -30,7 +30,8 @@ class BusinessDayConvention(Enum):
         try:
             return cls(str(value).strip().upper())
         except ValueError:
-            raise UnknownConventionError(f"unknown business-day convention {value!r}") from None
+            raise UnknownConventionError(f"unknown business-day convention {value!r}",
+                                         code="UNKNOWN_BUSINESS_DAY_CONVENTION") from None
 
 
 @dataclass(frozen=True)
@@ -101,4 +102,4 @@ def get_calendar(calendars: dict, name: str) -> HolidayCalendar:
     try:
         return calendars[name]
     except KeyError:
-        raise UnknownConventionError(f"unknown calendar {name!r}") from None
+        raise UnknownConventionError(f"unknown calendar {name!r}", code="UNKNOWN_CALENDAR") from None

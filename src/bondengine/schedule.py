@@ -57,7 +57,8 @@ def build_schedule(spec: BondSpec, calendar: HolidayCalendar) -> tuple:
         if grid_date(spec, k) != spec.first_coupon_date:
             raise InvalidBondSpecError(
                 f"{spec.bond_id}: first_coupon_date {spec.first_coupon_date} is not on the "
-                f"{spec.months_per_period}-month grid back from maturity {spec.maturity_date}")
+                f"{spec.months_per_period}-month grid back from maturity {spec.maturity_date}",
+                code="INVALID_FIRST_COUPON_DATE")
         coupon_dates.append(spec.first_coupon_date)
         k += 1
     coupon_dates.reverse()

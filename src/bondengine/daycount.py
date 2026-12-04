@@ -42,7 +42,7 @@ class DayCount(Enum):
         try:
             return cls(str(value).strip().upper())
         except ValueError:
-            raise UnknownConventionError(f"unknown day count {value!r}") from None
+            raise UnknownConventionError(f"unknown day count {value!r}", code="UNKNOWN_DAY_COUNT") from None
 
 
 def _is_last_of_february(d: date) -> bool:

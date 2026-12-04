@@ -75,7 +75,9 @@ def check_settlement(spec: BondSpec, settlement: date) -> None:
     if not (spec.issue_date <= settlement < spec.maturity_date):
         raise SettlementError(
             f"{spec.bond_id}: settlement {settlement} must be in [issue {spec.issue_date}, "
-            f"maturity {spec.maturity_date})")
+            f"maturity {spec.maturity_date})",
+            code="SETTLEMENT_BEFORE_ISSUE" if settlement < spec.issue_date
+            else "SETTLEMENT_AT_OR_AFTER_MATURITY")
 
 
 def remaining_flows(flows: tuple, settlement: date) -> tuple:

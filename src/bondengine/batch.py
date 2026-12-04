@@ -53,7 +53,7 @@ class QuoteType(Enum):
         try:
             return cls(str(value).strip().upper())
         except ValueError:
-            raise UnknownConventionError(f"unknown quote type {value!r}") from None
+            raise UnknownConventionError(f"unknown quote type {value!r}", code="UNKNOWN_QUOTE_TYPE") from None
 
 
 @dataclass(frozen=True)
@@ -88,6 +88,7 @@ class BatchRow:
     quote: Quote
     result: PricingResult | None
     error_type: str = ""
+    error_code: str = ""
     error_message: str = ""
 
 
@@ -105,7 +106,8 @@ def analyse(spec: BondSpec, flows: tuple, settlement: date, quote_type: QuoteTyp
         ytm, iterations = to_rate(value), 0
         if not YIELD_MIN <= ytm <= YIELD_MAX:
             raise InvalidMarketDataError(
-                f"yield {ytm} is outside the market range [{YIELD_MIN}, {YIELD_MAX}]")
+                f"yield {ytm} is outside the market range [{YIELD_MIN}, {YIELD_MAX}]",
+                code="YIELD_OUT_OF_RANGE")
         price = price_flows(spec, flows, settlement, ytm)
     else:
         solved = solve_yield(spec, flows, settlement, value, bounds=(YIELD_MIN, YIELD_MAX))
@@ -159,15 +161,16 @@ def price_quote(bonds: dict, quote: Quote, calendars: dict, elasticity: Decimal,
         flows = flows_for(spec, calendars, cache)
         return BatchRow(quote, analyse(spec, flows, settlement, quote_type, quote.value, elasticity))
     except BondEngineError as exc:
-        return BatchRow(quote, None, type(exc).__name__, str(exc))
+        return BatchRow(quote, None, type(exc).__name__, exc.code, str(exc))
     # Containment boundary: a bad row becomes an error row, whatever it raised. Validation
     # should stop bad input first; these two clauses are the safety net behind it.
     except ArithmeticError as exc:          # decimal Overflow / InvalidOperation / DivisionByZero
-        return BatchRow(quote, None, NumericalError.__name__,
+        return BatchRow(quote, None, NumericalError.__name__, NumericalError.code,
                         f"arithmetic out of range ({type(exc).__name__}): an input is too large "
                         f"or too small to price")
     except Exception as exc:                # a bug: report it loudly, but keep the batch alive
-        return BatchRow(quote, None, InternalError.__name__, f"{type(exc).__name__}: {exc}")
+        return BatchRow(quote, None, InternalError.__name__, InternalError.code,
+                        f"{type(exc).__name__}: {exc}")
 
 
 # ---- process pool plumbing: state is installed once per worker by the initializer ----

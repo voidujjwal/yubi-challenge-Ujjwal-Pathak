@@ -32,18 +32,19 @@ class CouponRule(Enum):
         try:
             return cls(str(value).strip().upper())
         except ValueError:
-            raise UnknownConventionError(f"unknown coupon rule {value!r}") from None
+            raise UnknownConventionError(f"unknown coupon rule {value!r}", code="UNKNOWN_COUPON_RULE") from None
 
 
 def _decimal_field(name: str, value) -> Decimal:
+    code = f"INVALID_{name.upper()}"
     if isinstance(value, float):
-        raise InvalidBondSpecError(f"{name}: floats not accepted, pass a str or Decimal")
+        raise InvalidBondSpecError(f"{name}: floats not accepted, pass a str or Decimal", code=code)
     try:
         result = Decimal(value)
     except (InvalidOperation, TypeError, ValueError):
-        raise InvalidBondSpecError(f"{name}: not a number: {value!r}") from None
+        raise InvalidBondSpecError(f"{name}: not a number: {value!r}", code=code) from None
     if not result.is_finite():
-        raise InvalidBondSpecError(f"{name}: must be finite, got {value!r}")
+        raise InvalidBondSpecError(f"{name}: must be finite, got {value!r}", code=code)
     return result
 
 
@@ -84,23 +85,29 @@ class BondSpec:
         try:
             set_(self, "frequency", int(self.frequency))
         except (TypeError, ValueError):
-            raise InvalidBondSpecError(f"frequency: not an integer: {self.frequency!r}") from None
+            raise InvalidBondSpecError(f"frequency: not an integer: {self.frequency!r}",
+                                       code="INVALID_FREQUENCY") from None
 
         if not 0 < self.face <= FACE_MAX:
-            raise InvalidBondSpecError(f"{self.bond_id}: face must be in (0, {FACE_MAX}], got {self.face}")
+            raise InvalidBondSpecError(f"{self.bond_id}: face must be in (0, {FACE_MAX}], got {self.face}",
+                                       code="INVALID_FACE")
         if not 0 <= self.coupon_rate <= COUPON_RATE_MAX:
             raise InvalidBondSpecError(
-                f"{self.bond_id}: coupon_rate must be in [0, {COUPON_RATE_MAX}], got {self.coupon_rate}")
+                f"{self.bond_id}: coupon_rate must be in [0, {COUPON_RATE_MAX}], got {self.coupon_rate}",
+                code="INVALID_COUPON_RATE")
         if self.frequency not in ALLOWED_FREQUENCIES:
             raise InvalidBondSpecError(
-                f"{self.bond_id}: frequency must be one of {ALLOWED_FREQUENCIES}, got {self.frequency}")
+                f"{self.bond_id}: frequency must be one of {ALLOWED_FREQUENCIES}, got {self.frequency}",
+                code="INVALID_FREQUENCY")
         if self.maturity_date <= self.issue_date:
             raise InvalidBondSpecError(
-                f"{self.bond_id}: maturity {self.maturity_date} must be after issue {self.issue_date}")
+                f"{self.bond_id}: maturity {self.maturity_date} must be after issue {self.issue_date}",
+                code="INVALID_MATURITY")
         fcd = self.first_coupon_date
         if fcd is not None and not (self.issue_date < fcd <= self.maturity_date):
             raise InvalidBondSpecError(
-                f"{self.bond_id}: first_coupon_date {fcd} must be in (issue, maturity]")
+                f"{self.bond_id}: first_coupon_date {fcd} must be in (issue, maturity]",
+                code="INVALID_FIRST_COUPON_DATE")
 
     @property
     def is_zero_coupon(self) -> bool:

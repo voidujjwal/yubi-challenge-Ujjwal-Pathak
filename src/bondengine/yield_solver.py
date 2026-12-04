@@ -43,6 +43,7 @@ MAX_YIELD = 1e4                     # 1,000,000%: beyond this we call the price 
 MIN_BASE = 1e-12                    # closest we go to the pole 1 + y/f = 0
 YTM_QUANTUM = Decimal("1e-12")
 RESIDUAL_TOL = Decimal("1e-8")      # per 100 face
+ABOVE, BELOW = "PRICE_IMPLIES_YIELD_ABOVE_RANGE", "PRICE_IMPLIES_YIELD_BELOW_RANGE"
 
 
 @dataclass(frozen=True)
@@ -55,13 +56,13 @@ class YieldResult:
 
 def _to_price(value) -> Decimal:
     if isinstance(value, float):
-        raise InvalidMarketDataError("prices must be str or Decimal, not float")
+        raise InvalidMarketDataError("prices must be str or Decimal, not float", code="INVALID_PRICE")
     try:
         price = Decimal(value)
     except (InvalidOperation, TypeError, ValueError):
-        raise InvalidMarketDataError(f"not a number: {value!r}") from None
+        raise InvalidMarketDataError(f"not a number: {value!r}", code="INVALID_PRICE") from None
     if not price.is_finite():
-        raise InvalidMarketDataError(f"price must be finite, got {value!r}")
+        raise InvalidMarketDataError(f"price must be finite, got {value!r}", code="INVALID_PRICE")
     return price
 
 
@@ -86,20 +87,20 @@ def _bracket(amounts, times, f: float, target: float, bounds=None):
     if bounds is not None:          # market range: the root must lie inside it, or no answer
         lo, hi = bounds
         if g(hi) > 0:
-            raise NoYieldSolutionError(f"price {target} needs a yield above {hi:.0%}")
+            raise NoYieldSolutionError(f"price {target} needs a yield above {hi:.0%}", code=ABOVE)
         if g(lo) < 0:
-            raise NoYieldSolutionError(f"price {target} needs a yield below {lo:.0%}")
+            raise NoYieldSolutionError(f"price {target} needs a yield below {lo:.0%}", code=BELOW)
         return lo, hi
     hi = 1.0
     while g(hi) > 0:
         hi *= 4
         if hi > MAX_YIELD:
-            raise NoYieldSolutionError(f"price {target} needs a yield above {MAX_YIELD:.0%}")
+            raise NoYieldSolutionError(f"price {target} needs a yield above {MAX_YIELD:.0%}", code=ABOVE)
     base = 0.5
     while g(f * (base - 1)) < 0:
         base /= 100
         if base < MIN_BASE:
-            raise NoYieldSolutionError(f"price {target} needs a yield at or below -{f:.0%}")
+            raise NoYieldSolutionError(f"price {target} needs a yield at or below -{f:.0%}", code=BELOW)
     return f * (base - 1), hi
 
 
@@ -133,11 +134,12 @@ def solve_yield(spec: BondSpec, flows: tuple, settlement: date, clean_price, *,
     with engine_context():
         target = clean + accrued_interest(spec, flows, settlement)
     if target <= 0:
-        raise NoYieldSolutionError(f"dirty price {target} <= 0: no yield gives it")
+        raise NoYieldSolutionError(f"dirty price {target} <= 0: no yield gives it", code="NON_POSITIVE_DIRTY_PRICE")
     pairs = flow_times(spec, flows, settlement)
     if all(t == 0 for _, t in pairs):
         # e.g. 30/360, settle on the 30th, only payment on the 31st: zero time to payment.
-        raise NoYieldSolutionError("price does not depend on yield (no time to any payment)")
+        raise NoYieldSolutionError("price does not depend on yield (no time to any payment)",
+                                   code="PRICE_INSENSITIVE_TO_YIELD")
 
     amounts = [float(a) for a, _ in pairs]
     times = [float(t) for _, t in pairs]
@@ -154,7 +156,8 @@ def solve_yield(spec: BondSpec, flows: tuple, settlement: date, clean_price, *,
             f"yield {ytm} re-prices {residual} away from the target (tolerance {RESIDUAL_TOL})")
     if bounds is not None and not bounds[0] <= ytm <= bounds[1]:
         # float sign test at a bound was within rounding of the bound itself: decide in Decimal
-        raise NoYieldSolutionError(f"price needs yield {ytm}, outside [{bounds[0]}, {bounds[1]}]")
+        raise NoYieldSolutionError(f"price needs yield {ytm}, outside [{bounds[0]}, {bounds[1]}]",
+                                   code=ABOVE if ytm > bounds[1] else BELOW)
     return YieldResult(ytm=ytm, price=price_flows(spec, flows, settlement, ytm),
                        iterations=iterations, residual=residual)
 

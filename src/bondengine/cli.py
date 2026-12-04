@@ -3,7 +3,8 @@
   price       price a bond file against a quote file, write a results CSV
   generate    write a new random bond file and quote file from a seed
   elasticity  fit the price elasticity of demand from an order file
-  demo        what `make run` does: fit E, price the sample data, then a seeded 10,000-bond market
+  demo        what `make run` does: fit E, price the sample data, the hostile data, then a
+              seeded 10,000-bond market
   bench       throughput and latency benchmark (what `make bench` does)
 """
 
@@ -40,12 +41,19 @@ def cmd_price(args) -> int:
                        use_cache=not args.no_cache)
     elapsed = time.perf_counter() - start
     write_results(args.out, rows)
-    status = Counter(r.error_type or "OK" for r in rows)
     print(f"priced {len(rows)} quotes in {elapsed:.2f}s ({len(rows) / elapsed:,.0f} quotes/s, "
           f"workers={args.workers}, cache={'off' if args.no_cache else 'on'}) -> {args.out}")
-    for name, count in sorted(status.items()):
-        print(f"  {name:<24} {count}")
+    print_breakdown(rows)
     return 0
+
+
+def print_breakdown(rows) -> None:
+    """OK count, then one line per rejection reason: REJECTED_<code> count (error class)."""
+    ok = sum(r.result is not None for r in rows)
+    rejected = Counter((r.error_code, r.error_type) for r in rows if r.result is None)
+    print(f"  {'OK':<44} {ok:>6}")
+    for (code, error_type), count in sorted(rejected.items()):
+        print(f"  {'REJECTED_' + code:<44} {count:>6}  ({error_type})")
 
 
 def cmd_generate(args) -> int:
@@ -76,7 +84,10 @@ def cmd_demo(args) -> int:
                   fit_elasticity="data/sample_orders.csv", workers=1, no_cache=False)
     cmd_price(argparse.Namespace(bonds="data/sample_bonds.csv", quotes="data/sample_quotes.csv",
                                  out="out/results.csv", **common))
-    print(f"\n== 3. out-of-sample market: {args.n:,} new bonds from seed {args.seed}")
+    print("\n== 3. hostile data: every row is malformed or absurd on purpose, except a few controls")
+    cmd_price(argparse.Namespace(bonds="data/hostile_bonds.csv", quotes="data/hostile_quotes.csv",
+                                 out="out/hostile_results.csv", **common))
+    print(f"\n== 4. out-of-sample market: {args.n:,} new bonds from seed {args.seed}")
     cmd_generate(argparse.Namespace(n=args.n, seed=args.seed, types=None, out_dir="out/generated"))
     common["workers"] = default_workers()
     cmd_price(argparse.Namespace(bonds="out/generated/bonds.csv", quotes="out/generated/quotes.csv",

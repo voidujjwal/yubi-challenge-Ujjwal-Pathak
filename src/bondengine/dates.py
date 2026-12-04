@@ -15,11 +15,11 @@ def parse_date(value) -> date:
     if isinstance(value, date):
         return value
     if not isinstance(value, str) or not _ISO_DATE.match(value):
-        raise InvalidDateError(f"expected YYYY-MM-DD, got {value!r}")
+        raise InvalidDateError(f"expected YYYY-MM-DD, got {value!r}", code="MALFORMED_DATE")
     try:
         return date.fromisoformat(value)
     except ValueError as exc:  # e.g. 2023-02-29, 2024-13-01
-        raise InvalidDateError(f"impossible date {value!r}: {exc}") from None
+        raise InvalidDateError(f"impossible date {value!r}: {exc}", code="IMPOSSIBLE_DATE") from None
 
 
 def days_in_month(year: int, month: int) -> int:
