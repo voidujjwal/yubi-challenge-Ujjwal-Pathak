@@ -81,6 +81,7 @@ def test_bad_rows_become_typed_error_rows_and_do_not_stop_the_batch(tmp_path):
         "GOOD,2025-09-01,CLEAN_PRICE,-500\n"
         "GOOD,2025-09-01,CLEAN_PRICE,101.25\n")
     rows = price_batch(read_bonds(bonds_csv), read_quotes(quotes_csv), CALS)
+    assert price_batch(read_bonds(bonds_csv), read_quotes(quotes_csv), CALS, workers=2, chunk_size=1) == rows
     assert [r.error_type or "OK" for r in rows] == [
         "OK", "UnknownBondError", "InvalidBondSpecError", "UnknownConventionError",
         "UnknownConventionError", "UnknownBondError", "InvalidDateError",

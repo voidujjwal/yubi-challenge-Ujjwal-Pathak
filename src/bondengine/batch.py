@@ -14,6 +14,9 @@ Performance features (measured in the benchmark):
   * Process pool. Decimal arithmetic holds the GIL, so threads would not run in parallel;
     separate processes do. Bonds, calendars and settings are sent to each worker once (pool
     initializer), then quotes are sent in chunks.
+  * Chunks grouped by term sheet. Each worker has its own cache, so chunks cut in input order
+    made every worker rebuild nearly every schedule. Quotes are grouped by term sheet before
+    chunking, so a schedule is built in about one worker; results are put back in input order.
 """
 
 import os
@@ -119,11 +122,16 @@ def analyse(spec: BondSpec, flows: tuple, settlement: date, quote_type: QuoteTyp
         linear_valid_bp=demand.linear_valid_bp, solver_iterations=iterations)
 
 
+def term_sheet(spec: BondSpec) -> BondSpec:
+    """The economic terms of a bond: the spec with bond_id and face blanked."""
+    return replace(spec, bond_id="", face=Decimal(100))
+
+
 def flows_for(spec: BondSpec, calendars: dict, cache: dict | None) -> tuple:
-    """Cash flows per 100 face, cached by economic terms (bond_id and face blanked)."""
+    """Cash flows per 100 face, cached by term sheet."""
     if cache is None:
         return cash_flows(spec, build_schedule(spec, get_calendar(calendars, spec.calendar)))
-    key = replace(spec, bond_id="", face=Decimal(100))
+    key = term_sheet(spec)
     flows = cache.get(key)
     if flows is None:
         flows = cash_flows(spec, build_schedule(spec, get_calendar(calendars, spec.calendar)))
@@ -168,13 +176,20 @@ def price_batch(bonds: dict, quotes: list, calendars: dict, elasticity: Decimal 
     if workers <= 1:
         cache = {} if use_cache else None
         return [price_quote(bonds, q, calendars, elasticity, cache) for q in quotes]
-    chunk_size = chunk_size or max(1, len(quotes) // (workers * 8))
-    chunks = [quotes[i:i + chunk_size] for i in range(0, len(quotes), chunk_size)]
+    groups = {}                                    # term sheet -> input positions (first-seen order)
+    for i, q in enumerate(quotes):
+        spec = bonds.get(q.bond_id)
+        groups.setdefault(term_sheet(spec) if isinstance(spec, BondSpec) else None, []).append(i)
+    order = [i for positions in groups.values() for i in positions]
+    chunk_size = chunk_size or max(1, len(order) // (workers * 8))
+    chunks = [[quotes[i] for i in order[k:k + chunk_size]] for k in range(0, len(order), chunk_size)]
+    rows = [None] * len(quotes)
     with ProcessPoolExecutor(max_workers=workers, initializer=_init_worker,
                              initargs=(bonds, calendars, elasticity, use_cache)) as pool:
-        rows = []
+        slots = iter(order)
         for part in pool.map(_price_chunk, chunks):   # map preserves chunk order
-            rows.extend(part)
+            for row in part:
+                rows[next(slots)] = row
     return rows
 
 
