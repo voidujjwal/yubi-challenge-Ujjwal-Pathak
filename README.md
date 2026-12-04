@@ -24,20 +24,26 @@ docker run --rm yubi-bondengine python -m bondengine bench       # the benchmark
 
 ## Web UI: live pricing
 
-`web/` is a Next.js page (Tailwind, Motion, Recharts) on top of the engine.
-- **The form.** You enter a term sheet and a yield or clean price, or pick a preset (zero
-  coupon, monthly short stub, negative yield, a distressed price quote).
-- **What it shows.** Prices, risk and demand, a price–yield chart with an
-  approximation-error view, the cash flows with their present values, and each flow's share
-  of the duration.
-- **Behind it.** `web/api/price.py`, a Vercel Python function with no dependencies, wraps
+`web/` is a Next.js app with two pages on top of the engine.
+- **`/`, the overview.** What the engine does, with its own output on screen: a live pricer
+  (nine term sheets, priced by the engine on a click, with a yield slider), the schedule,
+  solver and risk steps as you scroll, and what the test suite checks. Built with the
+  taste-skill kit (MIT: the 21 files it uses and its licence are vendored in
+  `web/public/assets`). The skill's finish gate passes, with two waivers for the kit's own
+  64 px hero button.
+- **`/test`, the test page.** You enter a term sheet and a yield or clean price, or pick a
+  preset (zero coupon, monthly short stub, negative yield, a distressed price quote). It
+  shows prices, risk and demand, a price–yield chart with an approximation-error view, the
+  cash flows with their present values, and each flow's share of the duration.
+- **Behind both.** `web/api/price.py`, a Vercel Python function with no dependencies, wraps
   `bondengine/webapi.py`, which calls `batch.analyse`, the same function every CSV row uses.
 - **Exactness.** Numbers travel as strings and are parsed with `parse_float=Decimal`, so the
-  page shows the engine's exact digits. `tests/test_webapi.py` checks they match the CSV
-  path.
+  pages show the engine's exact digits. `tests/test_webapi.py` checks they match the CSV
+  path. Every figure on the overview is the engine's output or a measured number from this
+  README.
 
 ```bash
-cd web && npm install && npm run dev      # http://localhost:3000 (starts the Python API too)
+cd web && npm install && npm run dev      # http://localhost:3000 and /test (starts the Python API too)
 ```
 
 Deployment notes, including the part not yet verified on Vercel, are in `web/README.md`.
@@ -413,6 +419,9 @@ and these are the real ones, with diagnosis and fix:
 | 31 | **precision leak**: while making `times` lazy, the AI moved `amounts = tuple(cf.amount …)` out of the `engine_context()` block. `CashFlow.amount` is a property that adds, so the final flow was rounded at Python's default 28 digits instead of 34 | the byte-for-byte comparison: 4 of 10 files differed, residuals in the 17th digit and one DV01 at the 10th decimal (…938 → …937); all 240 tests then in the suite still passed | line moved back; new test prices everything under a caller context of 5 digits rounding down, and fails on the leaky version |
 | 32 | **memory regression**: the first version of the new cache kept one settled view per term sheet, so every view outlived its group and the traced peak at 100k rows rose from 343 MB to 501 MB | re-measuring memory for this README before quoting it | one view slot per cache: rows arrive grouped, so the hit rate is unchanged; peak back to 342 MB |
 | 33 | first draft of the web UI: the four 10-decimal price tiles overlapped at a 1,024 px window, and the price–yield chart drew three curves (exact, duration, duration + convexity) so close that the dotted line made the exact one look grey and the chart said nothing | rendering the page and looking at it | tiles wrap; the chart gained an approximation-error view, with the errors computed in Decimal by the API |
+| 34 | **invented figures**: for the overview's illustrations the AI wrote two intermediate Newton steps (6.1300000000%, 5.6962771804%) and a schedule row the engine never produced | re-reading every number on the page against the API before running any check | each panel rebuilt from `/api/price` output (4 solver steps, final yield, re-priced clean, the real adjusted payment dates) |
+| 35 | the overview at 390 px scrolled sideways: the kit sizes the footer wordmark for 8 letters and "bondengine" has 10; at 1024×768 five open FAQ answers ran past one screen and pushed every later section off the screen grid | the skill's gate (27 FAILs in round 1) and its tablet consistency check | wordmark hand-set for phones; FAQ cut to four, the speed answer moved into the checks list; gate PASS in round 3 |
+| 36 | pruning the vendored kit, a shell loop split no words under zsh and created a directory named `backgrounds.css`, so the page lost a stylesheet (404) | the browser's resource list after the prune | file moved into place; every kept file compared byte for byte with the kit |
 
 Times the engine was right and the AI's expectation was wrong, kept as investigations:
 - With 30/360 and zero time to payment, the price is flat in that period.
