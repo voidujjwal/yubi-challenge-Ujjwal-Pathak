@@ -36,25 +36,33 @@ class Period:
     is_stub: bool
 
 
+def _grid(spec: BondSpec):
+    """k -> the k-th regular date back from maturity, with the bond's constants hoisted."""
+    maturity, months = spec.maturity_date, spec.months_per_period
+    eom = spec.end_of_month and is_end_of_month(maturity)
+    return lambda k: add_months(maturity, -k * months, eom)
+
+
 def grid_date(spec: BondSpec, k: int) -> date:
     """The k-th regular date counting back from maturity (k=0 is maturity itself)."""
-    eom = spec.end_of_month and is_end_of_month(spec.maturity_date)
-    return add_months(spec.maturity_date, -k * spec.months_per_period, eom)
+    return _grid(spec)(k)
 
 
 def build_schedule(spec: BondSpec, calendar: HolidayCalendar) -> tuple:
     """Return the Periods from issue to maturity, in ascending date order."""
     boundary = spec.first_coupon_date or spec.issue_date
+    grid = _grid(spec)
 
     # 1. Regular coupon dates: every grid date strictly after the boundary...
     coupon_dates = []
-    k = 0
-    while grid_date(spec, k) > boundary:
-        coupon_dates.append(grid_date(spec, k))
+    k, d = 0, grid(0)
+    while d > boundary:            # each grid date is computed once
+        coupon_dates.append(d)
         k += 1
+        d = grid(k)
     # ...plus the explicit first coupon date, which must land exactly on the grid.
     if spec.first_coupon_date is not None:
-        if grid_date(spec, k) != spec.first_coupon_date:
+        if d != spec.first_coupon_date:
             raise InvalidBondSpecError(
                 f"{spec.bond_id}: first_coupon_date {spec.first_coupon_date} is not on the "
                 f"{spec.months_per_period}-month grid back from maturity {spec.maturity_date}",
@@ -65,9 +73,9 @@ def build_schedule(spec: BondSpec, calendar: HolidayCalendar) -> tuple:
     first_coupon_k = len(coupon_dates) - 1  # grid index of the first coupon date
 
     # 2. Extend the grid back to (or before) issue: these notional dates define the stub.
-    while grid_date(spec, k) > spec.issue_date:
+    while grid(k) > spec.issue_date:
         k += 1
-    front_refs = tuple(grid_date(spec, i) for i in range(k, first_coupon_k - 1, -1))
+    front_refs = tuple(grid(i) for i in range(k, first_coupon_k - 1, -1))
     front_is_regular = len(front_refs) == 2 and front_refs[0] == spec.issue_date
 
     # 3. Build the periods.

@@ -22,8 +22,12 @@ def parse_date(value) -> date:
         raise InvalidDateError(f"impossible date {value!r}: {exc}", code="IMPOSSIBLE_DATE") from None
 
 
+_MONTH_DAYS = (0, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
+
+
 def days_in_month(year: int, month: int) -> int:
-    return _stdlib_calendar.monthrange(year, month)[1]
+    # Table + leap rule: what calendar.monthrange returns, without also computing a weekday.
+    return 29 if month == 2 and _stdlib_calendar.isleap(year) else _MONTH_DAYS[month]
 
 
 def is_end_of_month(d: date) -> bool:

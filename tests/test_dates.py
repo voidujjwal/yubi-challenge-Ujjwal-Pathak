@@ -2,7 +2,7 @@ from datetime import date
 
 import pytest
 
-from bondengine.dates import add_months, is_end_of_month, parse_date
+from bondengine.dates import add_months, days_in_month, is_end_of_month, parse_date
 from bondengine.errors import InvalidDateError
 
 
@@ -41,3 +41,11 @@ def test_is_end_of_month():
     assert is_end_of_month(date(2024, 2, 29))
     assert is_end_of_month(date(2025, 2, 28))
     assert not is_end_of_month(date(2024, 2, 28))
+
+
+def test_days_in_month_matches_the_stdlib_calendar_for_every_month_of_every_year():
+    # The table + leap rule replaced calendar.monthrange; 1900/2100 (not leap) and 2000 (leap)
+    # are inside the range.
+    import calendar
+    assert all(days_in_month(y, m) == calendar.monthrange(y, m)[1]
+               for y in range(1, 10_000) for m in range(1, 13))
