@@ -63,7 +63,7 @@ process), 24,803/s (8 workers). Versus the previous commit, same day, byte-ident
 
 ## 8. AI Assistance Audit Log
 Tool: Claude Code (Claude Opus 5.5), writing code to my specification; every convention
-(DSC = E − A, coupon rules, elasticity option B, deferring the curve) was my decision. All 38
+(DSC = E − A, coupon rules, elasticity option B, deferring the curve) was my decision. All 39
 recorded AI mistakes are in the README. Key ones:
 - **Wrong money:** position accrued was rounded per 100 before scaling, giving 181.1333333300
   instead of 181.1333333333 (a 1e-10 rounding × 10,000). Fix: scale unrounded, round once.
