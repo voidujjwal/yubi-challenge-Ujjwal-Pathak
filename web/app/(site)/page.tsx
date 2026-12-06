@@ -34,34 +34,9 @@ export default function Landing() {
       <header className="nav nav--centre">
         <div className="wrap nav__bar">
           <a className="skip-link" href="#top">Skip to content</a>
-          <a className="nav__logo" href="#top">bondengine</a>
+          <a className="nav__logo" href="#top">tenorly</a>
           <nav className="nav__links" aria-label="Main">
-            <div className="nav__item">
-              <a className="nav__link" href="#engine">Engine{" "}
-                <svg className="chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5l3 3 3-3" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
-              </a>
-              <div className="nav__menu">
-                <div className="wrap grid">
-                  <div className="menu-col span-3">
-                    <p className="t-label">The engine</p>
-                    <a href="#engine">Live pricer<span>Nine bonds, priced on a click</span></a>
-                    <a href="#method">Schedule and solver<span>From term sheet to yield</span></a>
-                    <a href="#checks">Test suite<span>286 tests, QuantLib cross-check</span></a>
-                  </div>
-                  <div className="menu-col span-3">
-                    <p className="t-label">Outputs</p>
-                    <a href="#method">Risk figures<span>Durations, convexity and DV01</span></a>
-                    <a href="#questions">Error rows<span>A reason code for each bad row</span></a>
-                  </div>
-                  <div className="menu-col span-3">
-                    <p className="t-label">Use it</p>
-                    <a href="/test">Price a bond<span>One term sheet, every figure</span></a>
-                    <a href="/batch">Price a file<span>Upload two CSVs, get the results file</span></a>
-                    <a href="/docs">Docs<span>Formats, limits, error codes, CLI</span></a>
-                  </div>
-                </div>
-              </div>
-            </div>
+            <div className="nav__item"><a className="nav__link" href="#engine">Engine</a></div>
             <div className="nav__item"><a className="nav__link" href="#method">Method</a></div>
             <div className="nav__item"><a className="nav__link" href="#checks">Checks</a></div>
             <div className="nav__item"><a className="nav__link" href="#questions">Questions</a></div>
@@ -87,7 +62,7 @@ export default function Landing() {
             <div className="ly-collage span-6 start-4" data-fx="grain-gradient" data-fx-seed="11"
               data-fx-palette='{"bg":"#c6d3df","surface":"#d6e0e9","ink":"#25303a","accent":"#3f6a92"}'
               data-fx-params='{"speed":0.3,"grainMotion":0}'
-              role="img" aria-label="bondengine output for a 5% ten-year bond: prices and cash flows at a 6.13% yield, the yield solved from a clean price of 97.125, and a batch file with its error rows">
+              role="img" aria-label="Tenorly output for a 5% ten-year bond: prices and cash flows at a 6.13% yield, the yield solved from a clean price of 97.125, and a batch file with its error rows">
               <div className="ly-collage__set is-on">
                 <div className="ly-piece pc-card" style={css({ left: "4%", top: "6%", width: "52%" })}>
                   <span className="pc-lbl">5% 2030 · yield 6.13%</span>
@@ -281,21 +256,21 @@ export default function Landing() {
               </div>
               <a className="btn btn--primary" href="/test">Price a bond<Arrow /></a>
             </div>
-            <p className="close__word" aria-hidden="true">bondengine</p>
+            <p className="close__word" aria-hidden="true">tenorly</p>
           </div>
           <div className="closing__links">
             <div className="grid">
               <div className="span-4 stack-4">
-                <a className="nav__logo" href="#top">bondengine</a>
+                <a className="nav__logo" href="#top">tenorly</a>
                 <p className="footer__lede">Exact prices for fixed-rate bonds.</p>
               </div>
               <div className="span-2 footer__col"><h3>Engine</h3><ul><li><a href="#engine">Live pricer</a></li><li><a href="/batch">Price a file</a></li></ul></div>
               <div className="span-2 footer__col"><h3>Method</h3><ul><li><a href="#method">Solver</a></li><li><a href="#method">Risk figures</a></li></ul></div>
               <div className="span-2 footer__col"><h3>Checks</h3><ul><li><a href="#checks">Test suite</a></li><li><a href="#checks">QuantLib</a></li></ul></div>
-              <div className="span-2 footer__col"><h3>Docs</h3><ul><li><a href="/docs#bonds-csv">File formats</a></li><li><a href="/docs#cli">Command line</a></li></ul></div>
+              <div className="span-2 footer__col"><h3>Docs</h3><ul><li><a href="/docs#files">File formats</a></li><li><a href="/docs#cli">Command line</a></li></ul></div>
             </div>
             <div className="footer__legal">
-              <span>&copy; 2026 bondengine</span>
+              <span>&copy; 2026 Tenorly</span>
               <div className="socials"></div>
             </div>
           </div>

@@ -81,12 +81,12 @@ export default function LivePricer() {
 
   return (
     <MotionConfig reducedMotion="user">
-    <div className="ui app fill" aria-label="bondengine pricing a bond live">
+    <div className="ui app fill" aria-label="Tenorly pricing a bond live">
       <div className="app__pane app__pane--list">
         <div className="ui ui-panel ui-win">
           <div className="ui-win__bar">
             <span className="ui-dots" aria-hidden="true"><i></i><i></i><i></i></span>
-            <span className="ui-win__crumb">bondengine <i>/</i> <b>Bonds</b></span>
+            <span className="ui-win__crumb">tenorly <i>/</i> <b>Bonds</b></span>
             <span className="ui-spacer"></span>
             <span className="ui-meta">{LANDING_BONDS.length} term sheets</span>
           </div>

@@ -7,13 +7,13 @@ import Script from "next/script";
 // this server-rendered markup, which React never re-renders.
 
 export const metadata: Metadata = {
-  title: "bondengine: a bond pricer for rates desks",
+  title: "Tenorly: a bond pricer for rates desks",
   description:
     "Prices fixed-rate bonds from a yield or a clean price in 34-digit decimal arithmetic, with durations, convexity, DV01 and typed errors for bad rows.",
   icons: { icon: { url: "/favicon.svg", type: "image/svg+xml" } },
   openGraph: {
     type: "website",
-    title: "bondengine: a bond pricer for rates desks",
+    title: "Tenorly: a bond pricer for rates desks",
     description: "Exact bond prices, yields and risk from a term sheet, the same digits every run.",
     images: ["/share.jpg"],
   },

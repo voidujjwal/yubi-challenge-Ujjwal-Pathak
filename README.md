@@ -1,4 +1,7 @@
-# bondengine: a deterministic fixed-rate bond pricing engine
+# Tenorly: a deterministic fixed-rate bond pricing engine
+
+Tenorly is the product name; the Python package and the command are `bondengine`
+(`python -m bondengine …`).
 
 Yubi Engineering Campus Challenge, Problem Statement 1. Python 3.12, **standard library only at
 run time**, `Decimal` arithmetic with an explicit context. QuantLib is used only in tests, as an
@@ -24,7 +27,7 @@ docker run --rm yubi-bondengine python -m bondengine bench       # the benchmark
 
 ## Web UI: live pricing
 
-`web/` is a Next.js app with four pages on top of the engine.
+`web/` is the Tenorly site, a Next.js app with four pages on top of the engine.
 - **`/`, the overview.** What the engine does, with its own output on screen: a live pricer
   (nine term sheets, priced by the engine on a click, with a yield slider), the schedule,
   solver and risk steps as you scroll, and what the test suite checks. Built with the
@@ -442,6 +445,7 @@ and these are the real ones, with diagnosis and fix:
 | 36 | pruning the vendored kit, a shell loop split no words under zsh and created a directory named `backgrounds.css`, so the page lost a stylesheet (404) | the browser's resource list after the prune | file moved into place; every kept file compared byte for byte with the kit |
 | 37 | the motion pass's "Copied" label sat stacked under each result's name at opacity 0, so the hidden text still overlapped the shown text; and the open cash-flow table pushed the test page 40 px past a 1,024 px window | the skill's gate (`overlap-text`) and measuring the page width after toggling the table | the faded label also turns `visibility: hidden`; the charts column is `minmax(0, 1fr)` |
 | 38 | building the file upload: the dev router ran the Vercel handlers' methods on an object without their `_send`, so every local API call failed with 500; the docs' sample CLI output said `DUPLICATE_BOND_ID 2` (the real count is 1); the size cap showed as "3.81 MB" (binary units) beside Vercel's decimal 4.5 MB; and the docs page scrolled sideways on a phone (a grid column grew to its widest table) | the browser's network panel and server log; running the CLI to copy its real output; reading the page; measuring page width at 294 px | handlers' JSON writer shared with the router; the real output pasted; decimal units; `grid-cols-1` and `min-w-0` |
+| 39 | renaming to Tenorly and redesigning the docs: the code blocks' Copy button sat against its label instead of the right edge, because the shared `.copy-value` rule (`width: 100%`, outside Tailwind's layers) beat the `w-auto` class; and the first error list put each code's class on a second line, making 27 rows two screens tall | full-page screenshots at 1,440 and 390 px | inline `width: auto`; one line per code with the class at the right |
 
 Times the engine was right and the AI's expectation was wrong, kept as investigations:
 - With 30/360 and zero time to payment, the price is flat in that period.

@@ -30,11 +30,9 @@
 }
 
 /* ---------------------------------------------------------------- close: the name set across the wrap.
-   The kit sizes the word for 8 letters; "bondengine" has 10 (5.1em wide in Geist at -0.045em),
-   so a phone hand-sets it to fit 342px at 390 and 272px at 320.
-   Geist's ascenders (b, d) rise and its g falls past the kit's .86 line box, which clips them: 1.3 holds them. */
+   The kit sizes the word for 8 letters; "tenorly" has 7. Geist's ascenders (t, l) rise and its y
+   falls past the kit's .86 line box, which clips them: 1.3 holds them. */
 .close__word { line-height: 1.3; }
-@media (max-width: 639px) { .close__word { font-size: clamp(48px, 16.5vw, 96px); } }
 
 /* ---------------------------------------------------------------- app frame (sections-library app-frame) */
 .app.ui { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); margin-top: var(--s-7); background: var(--u-bg); border: 1px solid var(--u-border); border-radius: var(--u-r); box-shadow: var(--u-shadow); }
@@ -128,3 +126,6 @@
 /* ---------------------------------------------------------------- checks */
 #checks .frame--split { aspect-ratio: 5 / 4; }
 @media (max-width: 639px) { #checks .frame--split { aspect-ratio: 1; } }
+
+/* Browser surfaces in the house colours. */
+html { scrollbar-color: #d3dfdf transparent; }

@@ -14,7 +14,7 @@ export default function AppNav() {
   const path = usePathname();
   return (
     <nav className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-4" aria-label="Main">
-      <Link href="/" className="text-xl font-medium tracking-tight">bondengine</Link>
+      <Link href="/" className="text-xl font-medium tracking-tight">tenorly</Link>
       <div className="flex flex-wrap items-center gap-1 text-sm">
         {LINKS.map((l) => {
           const here = path === l.href;

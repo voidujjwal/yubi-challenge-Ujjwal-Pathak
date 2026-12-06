@@ -1,4 +1,4 @@
-# bondengine web: overview, pricer, file upload and docs
+# Tenorly web: overview, pricer, file upload and docs
 
 Four pages on top of the Python engine. Three call Python functions that run `bondengine`
 and return JSON: `/api/price` (one bond) and `/api/batch` (two CSV files):
