@@ -20,25 +20,45 @@ Response, on success (HTTP 200):
     engine_ms   wall time of the pricing call
 On failure: {"error": {"type", "code", "message"}} with 400 (malformed request),
 413 (body too large), 422 (the engine rejected the input) or 500 (a bug).
+
+POST /api/batch (batch_request) is the CLI's `price` command for an uploaded bond file and
+quote file: the same CSV readers, price_batch, and the results file byte for byte. Bad rows
+are error rows, as on the command line; only an unreadable or oversized request is an error.
 """
 
+import io
 import json
 import time
+from collections import Counter
 from decimal import Decimal, InvalidOperation
 
-from .batch import PricingResult, QuoteType, analyse
+from .batch import PricingResult, QuoteType, analyse, price_batch
 from .calendar import get_calendar
 from .cashflows import cash_flows
 from .dates import parse_date
 from .decimal_ctx import engine_context, quantize
 from .elasticity import DEFAULT_ELASTICITY
 from .errors import BondEngineError
+from .io import bonds_from_csv, quotes_from_csv, results_csv
 from .instruments import BondSpec
 from .limits import YIELD_MAX, YIELD_MIN
 from .pricing import discount_factor_per_period, price_settled, settle_flows
 from .schedule import build_schedule
 
 MAX_BODY_BYTES = 16_384
+
+# File upload (POST /api/batch). Vercel Functions take request and response bodies up to 4.5 MB
+# (vercel.com/docs/functions/limitations), so every bound sits under that with room to spare.
+# Results are about 206 bytes a row against 37 for the quote, so the response is the binding
+# side: 10,000 quotes give a 2.1 MB results CSV. Larger files belong to `bondengine price`.
+MAX_BATCH_BODY_BYTES = 4_400_000        # the whole JSON request
+MAX_BATCH_FILE_BYTES = 4_000_000        # bonds CSV + quotes CSV, UTF-8 bytes
+MAX_BATCH_QUOTES = 10_000
+MAX_BATCH_RESPONSE_BYTES = 4_400_000    # error rows echo their input, so measure, don't assume
+CLI_HINT = ("For larger files use the command line, which has no size limit: "
+            "python -m bondengine price --bonds bonds.csv --quotes quotes.csv --out results.csv")
+BATCH_LIMITS = {"max_file_bytes": MAX_BATCH_FILE_BYTES, "max_quotes": MAX_BATCH_QUOTES,
+                "max_body_bytes": MAX_BATCH_BODY_BYTES, "max_response_bytes": MAX_BATCH_RESPONSE_BYTES}
 REQUIRED_BOND_FIELDS = ("face", "coupon_rate", "issue_date", "maturity_date", "frequency",
                         "day_count", "business_day_convention")
 OPTIONAL_BOND_FIELDS = ("calendar", "end_of_month", "first_coupon_date", "coupon_rule")
@@ -191,3 +211,69 @@ def handle_json(body: bytes, calendars: dict) -> tuple:
                       f"arithmetic out of range ({type(exc).__name__}): an input is too large or too small")
     except Exception as exc:            # a bug: say so, keep the server up
         return _error(500, "InternalError", "INTERNAL_ERROR", f"{type(exc).__name__}: {exc}")
+
+
+# ---------- file upload: the CLI's `price` command behind one endpoint ----------
+
+def batch_request(request: dict, calendars: dict) -> dict:
+    """Price an uploaded bond file against an uploaded quote file, exactly as
+    `bondengine price` does: the same readers, price_batch, and the results file's bytes.
+    Raises RequestError for a malformed or oversized request; bad ROWS are error rows."""
+    if not isinstance(request, dict):
+        raise RequestError("request body must be a JSON object")
+    texts = {}
+    for name in ("bonds_csv", "quotes_csv"):
+        text = request.get(name)
+        if not isinstance(text, str) or not text.strip():
+            raise RequestError(f"missing {name}: the file's text", code="MISSING_FIELD")
+        texts[name] = text
+    size = sum(len(t.encode()) for t in texts.values())
+    if size > MAX_BATCH_FILE_BYTES:
+        raise RequestError(f"the two files are {size:,} bytes; the web limit is "
+                           f"{MAX_BATCH_FILE_BYTES:,}. {CLI_HINT}", code="FILE_TOO_LARGE")
+    elasticity = _elasticity(request.get("elasticity"))
+    # newline="" as the CLI opens its files, so quoted fields with line breaks read the same
+    bonds = bonds_from_csv(io.StringIO(texts["bonds_csv"], newline=""))
+    quotes = quotes_from_csv(io.StringIO(texts["quotes_csv"], newline=""))
+    if not quotes:
+        raise RequestError("the quotes file has no rows under its header", code="EMPTY_FILE")
+    if len(quotes) > MAX_BATCH_QUOTES:
+        raise RequestError(f"{len(quotes):,} quotes; the web limit is {MAX_BATCH_QUOTES:,}. {CLI_HINT}",
+                           code="TOO_MANY_ROWS")
+    start = time.perf_counter()
+    rows = price_batch(bonds, quotes, calendars, elasticity)      # one worker, as the CLI's default
+    engine_ms = (time.perf_counter() - start) * 1000
+    rejected = Counter((r.error_code, r.error_type) for r in rows if r.result is None)
+    return {
+        "results_csv": results_csv(rows),
+        "rows": len(rows),
+        "ok": sum(r.result is not None for r in rows),
+        "rejected": [{"code": code, "type": kind, "count": n} for (code, kind), n in sorted(rejected.items())],
+        "bonds": len(bonds),
+        "elasticity": str(elasticity),
+        "engine_ms": round(engine_ms, 3),
+    }
+
+
+def handle_batch_json(body: bytes, calendars: dict) -> tuple:
+    """(HTTP status, response dict) for a raw /api/batch body. Never raises."""
+    if len(body) > MAX_BATCH_BODY_BYTES:
+        return _error(413, "RequestError", "BODY_TOO_LARGE",
+                      f"request body over {MAX_BATCH_BODY_BYTES:,} bytes. {CLI_HINT}")
+    try:
+        request = json.loads(body, parse_float=Decimal)
+    except (ValueError, UnicodeDecodeError) as exc:
+        return _error(400, "RequestError", "INVALID_JSON", f"request body is not JSON: {exc}")
+    try:
+        payload = batch_request(request, calendars)
+    except RequestError as exc:
+        status = 413 if exc.code in ("FILE_TOO_LARGE", "TOO_MANY_ROWS") else 400
+        return _error(status, type(exc).__name__, exc.code, str(exc))
+    except Exception as exc:            # price_batch turns row failures into rows; this is a bug
+        return _error(500, "InternalError", "INTERNAL_ERROR", f"{type(exc).__name__}: {exc}")
+    size = len(json.dumps(payload).encode())
+    if size > MAX_BATCH_RESPONSE_BYTES:
+        return _error(413, "RequestError", "RESULT_TOO_LARGE",
+                      f"the results would be {size:,} bytes; the web limit is "
+                      f"{MAX_BATCH_RESPONSE_BYTES:,}. {CLI_HINT}")
+    return 200, payload

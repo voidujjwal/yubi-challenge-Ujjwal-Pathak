@@ -5,6 +5,7 @@ Bad rows do not abort a file: an invalid bond is stored as its typed error under
 """
 
 import csv
+import io
 from decimal import Decimal
 from pathlib import Path
 
@@ -76,18 +77,23 @@ def bond_from_row(row: dict) -> BondSpec:
 
 def read_bonds(path) -> dict:
     """-> {bond_id: BondSpec or the BondEngineError explaining why that row is invalid}."""
-    bonds = {}
     with open(path, newline="") as fh:
-        for row in csv.DictReader(fh):
-            bond_id = (row.get("bond_id") or "").strip()
-            if bond_id in bonds:
-                bonds[bond_id] = UnknownBondError(f"bond_id {bond_id!r} appears more than once",
-                                                  code="DUPLICATE_BOND_ID")
-                continue
-            try:
-                bonds[bond_id] = bond_from_row(row)
-            except BondEngineError as exc:
-                bonds[bond_id] = exc
+        return bonds_from_csv(fh)
+
+
+def bonds_from_csv(fh) -> dict:
+    """read_bonds on an open text stream: the file path and the web upload share it."""
+    bonds = {}
+    for row in csv.DictReader(fh):
+        bond_id = (row.get("bond_id") or "").strip()
+        if bond_id in bonds:
+            bonds[bond_id] = UnknownBondError(f"bond_id {bond_id!r} appears more than once",
+                                              code="DUPLICATE_BOND_ID")
+            continue
+        try:
+            bonds[bond_id] = bond_from_row(row)
+        except BondEngineError as exc:
+            bonds[bond_id] = exc
     return bonds
 
 
@@ -106,13 +112,18 @@ def write_bonds(path, specs) -> None:
 # ---------- quotes and results ----------
 
 def read_quotes(path) -> list:
-    from .batch import Quote
     with open(path, newline="") as fh:
-        return [Quote(bond_id=(r.get("bond_id") or "").strip(),
-                      settlement_date=(r.get("settlement_date") or "").strip(),
-                      quote_type=(r.get("quote_type") or "").strip(),
-                      value=(r.get("value") or "").strip())
-                for r in csv.DictReader(fh)]
+        return quotes_from_csv(fh)
+
+
+def quotes_from_csv(fh) -> list:
+    """read_quotes on an open text stream: the file path and the web upload share it."""
+    from .batch import Quote
+    return [Quote(bond_id=(r.get("bond_id") or "").strip(),
+                  settlement_date=(r.get("settlement_date") or "").strip(),
+                  quote_type=(r.get("quote_type") or "").strip(),
+                  value=(r.get("value") or "").strip())
+            for r in csv.DictReader(fh)]
 
 
 def write_quotes(path, quotes) -> None:
@@ -130,13 +141,26 @@ def _cell(value) -> str:
 def write_results(path, rows) -> None:
     fh, writer = _writer(path, RESULT_FIELDS)
     with fh:
-        for row in rows:
-            q, r = row.quote, row.result
-            head = (q.bond_id, str(q.settlement_date), getattr(q.quote_type, "value", q.quote_type), str(q.value))
-            if r is None:
-                writer.writerow(head + (row.error_type, row.error_code) + ("",) * 13 + (row.error_message,))
-            else:
-                writer.writerow(head + ("OK", "") + tuple(_cell(v) for v in (
-                    r.ytm, r.clean_price, r.dirty_price, r.accrued_interest, r.accrued_amount,
-                    r.macaulay_duration, r.modified_duration, r.convexity, r.dv01, r.dv01_position,
-                    r.qty_change_pct_per_bp, r.linear_valid_bp, r.solver_iterations)) + ("",))
+        _write_result_rows(writer, rows)
+
+
+def results_csv(rows) -> str:
+    """The text write_results puts in the file, as a string (the web upload's download)."""
+    out = io.StringIO(newline="")
+    writer = csv.writer(out, lineterminator="\n")
+    writer.writerow(RESULT_FIELDS)
+    _write_result_rows(writer, rows)
+    return out.getvalue()
+
+
+def _write_result_rows(writer, rows) -> None:
+    for row in rows:
+        q, r = row.quote, row.result
+        head = (q.bond_id, str(q.settlement_date), getattr(q.quote_type, "value", q.quote_type), str(q.value))
+        if r is None:
+            writer.writerow(head + (row.error_type, row.error_code) + ("",) * 13 + (row.error_message,))
+        else:
+            writer.writerow(head + ("OK", "") + tuple(_cell(v) for v in (
+                r.ytm, r.clean_price, r.dirty_price, r.accrued_interest, r.accrued_amount,
+                r.macaulay_duration, r.modified_duration, r.convexity, r.dv01, r.dv01_position,
+                r.qty_change_pct_per_bp, r.linear_valid_bp, r.solver_iterations)) + ("",))
