@@ -8,7 +8,7 @@ independent oracle.
 
 ```bash
 make install   # uv sync --frozen: Python 3.12.15 venv, pinned test tools from uv.lock
-make test      # 271 tests: golden, QuantLib cross-check, Hypothesis, edge, adversarial, hostile
+make test      # 286 tests: golden, QuantLib cross-check, Hypothesis, edge, adversarial, hostile
 make run       # end-to-end demo: sample data, hostile data, a seeded 10,000-bond market (~1 s)
 make bench     # 100,000-bond benchmark -> out/bench_results.{md,json}
 ```
@@ -24,7 +24,7 @@ docker run --rm yubi-bondengine python -m bondengine bench       # the benchmark
 
 ## Web UI: live pricing
 
-`web/` is a Next.js app with two pages on top of the engine.
+`web/` is a Next.js app with four pages on top of the engine.
 - **`/`, the overview.** What the engine does, with its own output on screen: a live pricer
   (nine term sheets, priced by the engine on a click, with a yield slider), the schedule,
   solver and risk steps as you scroll, and what the test suite checks. Built with the
@@ -42,8 +42,19 @@ docker run --rm yubi-bondengine python -m bondengine bench       # the benchmark
   preset (zero coupon, monthly short stub, negative yield, a distressed price quote). It
   shows prices, risk and demand, a price–yield chart with an approximation-error view, the
   cash flows with their present values, and each flow's share of the duration.
-- **Behind both.** `web/api/price.py`, a Vercel Python function with no dependencies, wraps
-  `bondengine/webapi.py`, which calls `batch.analyse`, the same function every CSV row uses.
+- **`/batch`, price a file.** Upload a bonds CSV and a quotes CSV (or load the sample or
+  hostile files). The engine prices every quote and returns the results file, byte for byte
+  what `bondengine price` writes, with a summary, a price-against-yield scatter, the spread of
+  modified durations, rejected rows by reason, and every row in a filterable table.
+  Limits follow Vercel's 4.5 MB request and response limit for functions: 4 MB of files and
+  10,000 quotes (a 2.1 MB results file), and the response is measured before it is sent.
+  Above that the page and the API's 413 message point to the command line.
+  `tests/test_webapi_batch.py` checks the bytes against the CLI and every limit.
+- **`/docs`.** The pages, the three CSV formats, the limits, every error code, the
+  conventions, the HTTP API and the command line, in one page.
+- **Behind all of them.** `web/api/price.py` and `web/api/batch.py`, Vercel Python functions
+  with no dependencies, wrap `bondengine/webapi.py`. It calls `batch.analyse` for one bond and
+  `price_batch` for a file, the functions every CSV row goes through.
 - **Exactness.** Numbers travel as strings and are parsed with `parse_float=Decimal`, so the
   pages show the engine's exact digits. `tests/test_webapi.py` checks they match the CSV
   path. Every figure on the overview is the engine's output or a measured number from this
@@ -430,6 +441,7 @@ and these are the real ones, with diagnosis and fix:
 | 35 | the overview at 390 px scrolled sideways: the kit sizes the footer wordmark for 8 letters and "bondengine" has 10; at 1024×768 five open FAQ answers ran past one screen and pushed every later section off the screen grid | the skill's gate (27 FAILs in round 1) and its tablet consistency check | wordmark hand-set for phones; FAQ cut to four, the speed answer moved into the checks list; gate PASS in round 3 |
 | 36 | pruning the vendored kit, a shell loop split no words under zsh and created a directory named `backgrounds.css`, so the page lost a stylesheet (404) | the browser's resource list after the prune | file moved into place; every kept file compared byte for byte with the kit |
 | 37 | the motion pass's "Copied" label sat stacked under each result's name at opacity 0, so the hidden text still overlapped the shown text; and the open cash-flow table pushed the test page 40 px past a 1,024 px window | the skill's gate (`overlap-text`) and measuring the page width after toggling the table | the faded label also turns `visibility: hidden`; the charts column is `minmax(0, 1fr)` |
+| 38 | building the file upload: the dev router ran the Vercel handlers' methods on an object without their `_send`, so every local API call failed with 500; the docs' sample CLI output said `DUPLICATE_BOND_ID 2` (the real count is 1); the size cap showed as "3.81 MB" (binary units) beside Vercel's decimal 4.5 MB; and the docs page scrolled sideways on a phone (a grid column grew to its widest table) | the browser's network panel and server log; running the CLI to copy its real output; reading the page; measuring page width at 294 px | handlers' JSON writer shared with the router; the real output pasted; decimal units; `grid-cols-1` and `min-w-0` |
 
 Times the engine was right and the AI's expectation was wrong, kept as investigations:
 - With 30/360 and zero time to payment, the price is flat in that period.

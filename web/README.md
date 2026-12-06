@@ -1,20 +1,28 @@
-# bondengine web: overview and test page
+# bondengine web: overview, pricer, file upload and docs
 
-Two pages on top of the Python engine, both calling `/api/price`, a Python function that runs
-`bondengine` and returns JSON:
+Four pages on top of the Python engine. Three call Python functions that run `bondengine`
+and return JSON: `/api/price` (one bond) and `/api/batch` (two CSV files):
 - **`/`**: the overview, built with the taste-skill kit (plain CSS and JS in `public/assets`,
   MIT). Its app window prices nine term sheets live; nothing on it is a mock number.
 - **`/test`**: the test page (Tailwind, Motion, Recharts). You fill in a bond and a quote; it
   re-prices 300 ms after the last edit and cancels stale requests.
+- **`/batch`**: price a file. Two CSVs in, the CLI's results file out (byte for byte), with a
+  summary, charts and a filterable table. Files are read in the browser and checked against
+  the limits before anything is sent.
+- **`/docs`**: formats, limits, error codes, conventions, API and command line.
 
 ```
 web/
-  api/price.py        Vercel Python function (stdlib only): transport around bondengine/webapi.py
-  dev_api.py          the same handler on 127.0.0.1:5328 for local development
+  api/price.py        Vercel Python function (stdlib only): one bond, around bondengine/webapi.py
+  api/batch.py        Vercel Python function: two CSV files -> the results file (webapi.batch_request)
+  dev_api.py          both handlers on 127.0.0.1:5328 for local development
   scripts/dev.mjs     `npm run dev`: dev_api.py + next dev (next.config.ts proxies /api to it)
-  scripts/sync-engine.mjs   copies ../src/bondengine and ../data/holidays.json into api/_engine
+  scripts/sync-engine.mjs   copies ../src/bondengine and ../data/holidays.json into api/_engine,
+                      and the sample and hostile CSVs into public/samples (both git-ignored)
   app/(site)/         `/`: its own root layout loads the kit; page.tsx is the markup
   app/(app)/test/     `/test`: the pricing app, with the Tailwind theme
+  app/(app)/batch/    `/batch`: the file upload (components/batch/)
+  app/(app)/docs/     `/docs`: a static page
   components/landing/ the overview's live pricer (a client component; the kit never touches it)
   components/, lib/   the test page; lib/ (API client, exact decimal text) is shared
   public/assets/      the 21 kit files the overview loads, and the kit's licence
@@ -58,5 +66,8 @@ engine:
 - **If it doesn't.** Run `npm run sync-engine` locally, then deploy with the Vercel CLI from
   `web/`, or commit `api/_engine` on a deploy branch.
 
-The function runs one bond per request, in milliseconds (engine time is shown in the page
-header), well inside the free plan's limits.
+`/api/price` runs one bond per request, in milliseconds. `/api/batch` prices at most 10,000
+quotes (about 1.2 s on one Apple M1 core) and keeps request and response under Vercel's 4.5 MB
+body limit: 4 MB of files in, a measured response of at most 4.4 MB out. Above that, the API
+answers 413 with the command-line equivalent. Vercel's default maximum duration (300 s) is far
+above what the cap needs.
