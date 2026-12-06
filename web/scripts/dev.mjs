@@ -1,6 +1,8 @@
 // `npm run dev`: the Python API (dev_api.py, port 5328) and `next dev`, together.
 import { spawn, spawnSync } from "node:child_process";
 
+spawnSync("node", ["scripts/sync-engine.mjs"], { stdio: "inherit" });   // the sample files for /batch
+
 const hasUv = spawnSync("uv", ["--version"]).status === 0;
 const [cmd, args] = hasUv
   ? ["uv", ["run", "--frozen", "--project", "..", "python", "dev_api.py"]]

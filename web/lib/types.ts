@@ -85,3 +85,21 @@ export interface Conventions {
   coupon_rules: string[];
   frequencies: number[];
 }
+
+/** POST /api/batch: the CLI's `price` command for two uploaded files. */
+export interface BatchResponse {
+  results_csv: string;          // byte for byte the file `bondengine price` writes
+  rows: number;
+  ok: number;
+  rejected: { code: string; type: string; count: number }[];
+  bonds: number;
+  elasticity: string;
+  engine_ms: number;
+}
+
+export interface BatchLimits {
+  max_file_bytes: number;
+  max_quotes: number;
+  max_body_bytes: number;
+  max_response_bytes: number;
+}

@@ -25,7 +25,7 @@ const TEST_FILES: [string, number][] = [
   ["test_cli.py", 3], ["test_dates.py", 15], ["test_daycount.py", 18], ["test_edge_cases.py", 23],
   ["test_elasticity.py", 17], ["test_golden.py", 10], ["test_hostile.py", 4], ["test_io_and_generator.py", 6],
   ["test_properties.py", 11], ["test_quantlib_crosscheck.py", 18], ["test_schedule.py", 11],
-  ["test_webapi.py", 28], ["test_yield_solver.py", 34],
+  ["test_webapi.py", 28], ["test_webapi_batch.py", 15], ["test_yield_solver.py", 34],
 ];
 
 export default function Landing() {
@@ -46,12 +46,18 @@ export default function Landing() {
                     <p className="t-label">The engine</p>
                     <a href="#engine">Live pricer<span>Nine bonds, priced on a click</span></a>
                     <a href="#method">Schedule and solver<span>From term sheet to yield</span></a>
-                    <a href="#checks">Test suite<span>271 tests, QuantLib cross-check</span></a>
+                    <a href="#checks">Test suite<span>286 tests, QuantLib cross-check</span></a>
                   </div>
                   <div className="menu-col span-3">
                     <p className="t-label">Outputs</p>
                     <a href="#method">Risk figures<span>Durations, convexity and DV01</span></a>
                     <a href="#questions">Error rows<span>A reason code for each bad row</span></a>
+                  </div>
+                  <div className="menu-col span-3">
+                    <p className="t-label">Use it</p>
+                    <a href="/test">Price a bond<span>One term sheet, every figure</span></a>
+                    <a href="/batch">Price a file<span>Upload two CSVs, get the results file</span></a>
+                    <a href="/docs">Docs<span>Formats, limits, error codes, CLI</span></a>
                   </div>
                 </div>
               </div>
@@ -59,6 +65,7 @@ export default function Landing() {
             <div className="nav__item"><a className="nav__link" href="#method">Method</a></div>
             <div className="nav__item"><a className="nav__link" href="#checks">Checks</a></div>
             <div className="nav__item"><a className="nav__link" href="#questions">Questions</a></div>
+            <div className="nav__item"><a className="nav__link" href="/docs">Docs</a></div>
           </nav>
           <div className="nav__actions">
             <a className="btn btn--primary" href="/test">Price a bond</a>
@@ -224,7 +231,7 @@ export default function Landing() {
             <div className="grid">
               <div className="span-5 stack-6">
                 <h2 id="checks-h">Checked against QuantLib and Excel</h2>
-                <p className="t-lead">Every change runs 271 tests: seven bonds worked by hand, Excel&rsquo;s PRICE example, and random bonds priced and solved back.</p>
+                <p className="t-lead">Every change runs 286 tests: seven bonds worked by hand, Excel&rsquo;s PRICE example, and random bonds priced and solved back.</p>
                 <p>QuantLib 1.44 agrees on price to 1.1e-11 and on yield to 5e-13.</p>
                 <p>A file of 55 hostile rows: 50 rejected, each with its reason code.</p>
                 <p>24,803 rows a second on an eight-core Apple M1, byte for byte the file one process writes.</p>
@@ -248,9 +255,9 @@ export default function Landing() {
                             <div key={file} className="ui-term__ln ui-term__log" data-term-out data-term-step><Tick /><span className="ui-term__path">{file}</span><span className="ui-term__n">{n} tests</span></div>
                           ))}
                           <div className="ui-term__ln ui-term__gap" data-term-out aria-hidden="true"></div>
-                          <div className="ui-term__ln ui-term__sum" data-term-out><span className="ui-term__key">Test files</span><span className="ui-term__val">17 passed</span><span className="ui-term__dim">(17)</span></div>
-                          <div className="ui-term__ln ui-term__sum" data-term-out><span className="ui-term__key">Tests</span><span className="ui-term__val">271 passed</span><span className="ui-term__dim">(271)</span></div>
-                          <div className="ui-term__ln ui-term__done" data-term-out data-term-done><span className="ui-term__ok"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4.5 8.3 2.4 2.4 4.6-5" /></svg></span><b>Done</b><span className="ui-term__dim">in 8.60s</span></div>
+                          <div className="ui-term__ln ui-term__sum" data-term-out><span className="ui-term__key">Test files</span><span className="ui-term__val">18 passed</span><span className="ui-term__dim">(18)</span></div>
+                          <div className="ui-term__ln ui-term__sum" data-term-out><span className="ui-term__key">Tests</span><span className="ui-term__val">286 passed</span><span className="ui-term__dim">(286)</span></div>
+                          <div className="ui-term__ln ui-term__done" data-term-out data-term-done><span className="ui-term__ok"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4.5 8.3 2.4 2.4 4.6-5" /></svg></span><b>Done</b><span className="ui-term__dim">in 10.27s</span></div>
                           <div className="ui-term__ln ui-term__cmd" data-term-next><span className="ui-term__cwd">~/<span className="ui-term__up">yubi/</span>bondengine</span><span className="ui-term__sig">$</span><span className="ui-term__typed"></span><i className="ui-term__caret" aria-hidden="true"></i></div>
                         </div>
                       </div>
@@ -282,10 +289,10 @@ export default function Landing() {
                 <a className="nav__logo" href="#top">bondengine</a>
                 <p className="footer__lede">Exact prices for fixed-rate bonds.</p>
               </div>
-              <div className="span-2 footer__col"><h3>Engine</h3><ul><li><a href="#engine">Live pricer</a></li><li><a href="#method">Schedule</a></li></ul></div>
+              <div className="span-2 footer__col"><h3>Engine</h3><ul><li><a href="#engine">Live pricer</a></li><li><a href="/batch">Price a file</a></li></ul></div>
               <div className="span-2 footer__col"><h3>Method</h3><ul><li><a href="#method">Solver</a></li><li><a href="#method">Risk figures</a></li></ul></div>
               <div className="span-2 footer__col"><h3>Checks</h3><ul><li><a href="#checks">Test suite</a></li><li><a href="#checks">QuantLib</a></li></ul></div>
-              <div className="span-2 footer__col"><h3>Questions</h3><ul><li><a href="#questions">Coverage</a></li><li><a href="#questions">Speed</a></li></ul></div>
+              <div className="span-2 footer__col"><h3>Docs</h3><ul><li><a href="/docs#bonds-csv">File formats</a></li><li><a href="/docs#cli">Command line</a></li></ul></div>
             </div>
             <div className="footer__legal">
               <span>&copy; 2026 bondengine</span>

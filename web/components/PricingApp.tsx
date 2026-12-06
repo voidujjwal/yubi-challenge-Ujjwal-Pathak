@@ -1,10 +1,10 @@
 "use client";
 
-import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, MotionConfig, motion } from "motion/react";
 import { conventions as fetchConventions, price } from "@/lib/api";
 import type { Conventions, EngineError, FormState, PriceResponse } from "@/lib/types";
+import AppNav from "./AppNav";
 import BondForm, { FALLBACK_CONVENTIONS, formProblems } from "./BondForm";
 import Charts from "./Charts";
 import Metrics from "./Metrics";
@@ -63,10 +63,7 @@ export default function PricingApp() {
     // reducedMotion="user": with the OS setting on, Motion keeps the fades and drops every movement
     <MotionConfig reducedMotion="user">
     <main className="mx-auto flex w-full max-w-[1500px] flex-col gap-6 px-4 py-8 md:px-8">
-      <nav className="flex items-center justify-between border-b border-line pb-4" aria-label="Main">
-        <Link href="/" className="text-xl font-medium tracking-tight">bondengine</Link>
-        <Link href="/" className="text-sm text-ink-2 underline-offset-4 hover:text-ink hover:underline">Back to the overview</Link>
-      </nav>
+      <AppNav />
       <motion.header initial={{ opacity: 0, y: -12 }} animate={{ opacity: 1, y: 0 }} transition={spring}
         className="flex flex-wrap items-end justify-between gap-4">
         <div>
