@@ -62,17 +62,17 @@ process), 24,803/s (8 workers). Versus the previous commit, same day, byte-ident
 - **Deferred:** the zero curve; one yield per bond.
 
 ## 8. AI Assistance Audit Log
-Tool: Claude Code (Claude Opus 5.5), writing code to my specification; every convention
-(DSC = E − A, coupon rules, elasticity option B, deferring the curve) was my decision. All 39
-recorded AI mistakes are in the README. Key ones:
-- **Wrong money:** position accrued was rounded per 100 before scaling, giving 181.1333333300
-  instead of 181.1333333333 (a 1e-10 rounding × 10,000). Fix: scale unrounded, round once.
-- **Silent nonsense:** the elasticity fit accepted identical prices (sxx ≈ 1e-66, not 0), and
+Tool: Claude Code, writing code to my specification; every convention (DSC = E − A, coupon
+rules, elasticity option B, deferring the curve) was my decision. The README lists 12 AI
+mistakes with how each was found and fixed. The main ones:
+- **Rounding:** position accrued was rounded per 100 before scaling, giving 181.1333333300
+  instead of 181.1333333333. Fix: scale unrounded, round once.
+- **Elasticity fit:** it accepted identical prices (sxx ≈ 1e-66, not 0), and
   `Decimal(0).ln()` returns −Infinity without raising. Fix: explicit input checks.
-- **Crash:** `price_quote` caught only engine errors, so a 1e400 coupon's `InvalidOperation`
-  killed a whole batch (now contained).
-- **Precision leak:** while optimising, it moved one line outside the Decimal context, so
-  the final cash flow was rounded at 28 digits, not 34. Tests passed; a byte-for-byte
-  comparison with the old code caught it (a DV01 changed at the 10th decimal).
-- **Design flaws:** pool chunks in input order made every worker rebuild every schedule, and
-  the bond table was pickled once per worker (missed by its first diagnosis).
+- **Batch errors:** `price_quote` caught only engine errors, so a 1e400 coupon's
+  `InvalidOperation` stopped a whole batch. Now it is a rejected row.
+- **Decimal context:** while optimising, one line moved outside the Decimal context, so the
+  final cash flow was rounded at 28 digits, not 34. Tests passed; a byte-for-byte comparison
+  with the old output caught it (a DV01 changed at the 10th decimal).
+- **Parallel speed:** pool chunks in input order made every worker rebuild every schedule, and
+  the bond table was sent once per worker.

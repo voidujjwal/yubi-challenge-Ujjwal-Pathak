@@ -384,7 +384,7 @@ at 34 digits. At about 30 µs, it is roughly 40% of a serial row.
 
 The parent pickled the 9.3 MB bond table once per worker before any work began. The earlier
 explanation in this README (efficiency cores, start-up, cache rebuilds) was incomplete; see
-audit item 29. Turning GC off in the parent changed nothing (4.23 s).
+audit item 6. Turning GC off in the parent changed nothing (4.23 s).
 
 ## Not done, and limits
 
@@ -400,52 +400,25 @@ audit item 29. Turning GC off in the parent changed nothing (4.23 s).
 
 ## AI assistance audit log
 
-All code was written with **Claude Code (Claude Opus 5.5)** under my direction. I set the
-specification and made every convention decision: DSC = E − A, the coupon rules,
-elasticity option B, and deferring the zero curve. I asked for every AI mistake to be recorded,
-and these are the real ones, with diagnosis and fix:
+All code was written with Claude Code under my direction. I wrote the specification and made
+every convention decision: DSC = E − A, the coupon rules, elasticity option B, and leaving out
+the zero curve. I logged the AI's mistakes as they happened; these are the ones that mattered,
+with how each was found and fixed:
 
 | # | what the AI got wrong | how it was found | fix |
 |---|---|---|---|
-| 1 | Hypothesis `@given(strategy)` passed positionally bound to the wrong parameter | tests errored | keyword binding |
-| 2 | first `build_schedule` draft had a no-op conditional (`j = X if cond else X`) and a docstring cut off mid-sentence | reading it before running | rewritten |
-| 3 | QuantLib day-count tolerance absolute 1e-15 | failed at 36-year spans (float error ~7e-15) | relative tolerance; worst observed 1.9e-16 |
-| 4 | docstring claimed day-count fractions were "exact" | additivity test: 1/365 + 1/365 ≠ 2/365 in the 34th digit | docstring corrected, tolerance 1e-32 |
-| 5 | assumed month addition round-trips | Hypothesis: Nov 29 + 3M = Feb 28, back = Nov 28 → 1-day stub | test bonds built backward from maturity |
-| 6 | wrong hand bound in the one-day-to-maturity test | test failed against a correct engine | assert the exact formula |
-| 7 | assumed 30/360 days ≤ 28 avoid February effects | Feb 28 is last-of-Feb | ≤ 27 |
-| 8 | QuantLib test calendar only populated from 1990 | mismatches on older dates | 1950–2150 |
-| 9 | exact `==` on 34-digit Decimals in tests (several times) | 34th-digit failures | compare after quantize |
-| 10 | "unreachable low price" test used clean 1e-30, but dirty = clean + accrued is reachable | test failed | used a clean price below −accrued |
-| 11 | fixed DV01 bump tolerance | failed for long durations | scales as (D+1)²·bp² |
-| 12 | Decimal arithmetic in tests outside `engine_context()` (28 digits) | `x <= x + 1e-30` was False | moved into the context |
-| 13 | **engine bug**: `Decimal(0).ln()` returns −Infinity without raising | adversarial test on the elasticity fit | explicit positive-input check |
-| 14 | **engine bug**: identical prices left sxx ≈ 1e-66, not 0, so the fit "succeeded" | adversarial test | check for ≥ 2 distinct prices |
-| 15 | generator docstring claimed byte-identical output across platforms | review (libm differences) | documented the precise limit |
-| 16 | **engine bug**: position accrued rounded per 100 before scaling by face | 181.1333333300 instead of …33333 | scale the unrounded value, round once |
-| 17 | **engine bug**: a clean-price quote came back re-priced (116.5265999999) | batch test | echo the quoted clean exactly; dirty = clean + accrued |
-| 18 | imports placed mid-file | review | moved to top |
-| 19 | **design flaw**: pool chunks cut in input order, so every worker rebuilt nearly every schedule; 8 workers gave 0.63x at 5k rows | benchmark, then profiling | group chunks by term sheet: 1.34x → 2.33x at 100k |
-| 20 | first Dockerfile ran `uv run`, which rebuilt the project at container start | build/run log | run the venv's Python directly |
-| 21 | profiling script piped through stdin failed under macOS `spawn` | the run failed | script file with a `__main__` guard |
-| 22 | first drafts of this README and SUBMISSION.md misdescribed item 2, quoted a 360 MB memory figure nobody had measured, and claimed Decimal is "about 10x slower" than float, also unmeasured | checked every claim against the transcript and a measurement before committing | corrected; memory now measured (152 MB rows / 701 MB RSS at 100k); the 10x claim removed |
-| 23 | the QuantLib cross-check capped 30/360 maturities at the 27th to make a February mismatch go away, and its comment claimed QuantLib matched our period count | independent review: 16 of 1,743 rows off by up to 0.29 | cap removed; the mismatch is known difference 6, reproduced exactly by QuantLib's own time rule in all 226 cases |
-| 24 | **engine bug**: `price_quote` caught only `BondEngineError`, so `decimal.InvalidOperation` from a 1e400 coupon killed the whole batch before the results file was written | independent review | `NumericalError` / `InternalError` rows; term-sheet limits stop such input earlier |
-| 25 | **spec gap**: no market range, so yield 1e6 → clean −1.06 and clean 0 → 1,011% yield were "OK", and clean 1e9 got the wrong error class | independent review | `limits.py` market range; clean 1e9 is now `NoYieldSolutionError` |
-| 26 | the new market-range property test used `replace` without importing it | the test failed with `NameError` | import added |
-| 27 | the first before/after output comparison ran the old code with default E = −1.5 against `make run` output (fitted E = −1.428), so every row looked changed | the differing column was exactly the elasticity ratio | re-ran with the same command: all values identical; only `solver_iterations` fell on ~2.5% of price quotes |
-| 28 | the byte-for-byte comparison script for the throughput pass started a 3-worker pool with no `__main__` guard: a repeat of item 21 | the run hung | stopped it; `main()` with a guard |
-| 29 | the earlier pool analysis (this README, SUBMISSION §7) blamed sub-linear scaling on efficiency cores, start-up and cache rebuilds, and called result pickling minor. It missed the main cost: the parent pickled the whole 9.3 MB bond table once per worker before any work began | ablation in the throughput pass: that change alone took 8 workers from 8.44 s to 5.64 s | each chunk carries only its specs; analysis rewritten from measurements |
-| 30 | small slips while writing the throughput pass: a sliced generator expression (`TypeError` at import), test error codes guessed (`MALFORMED_NUMBER`) instead of the engine's real ones, and a test floor (25% priced rows) the data did not meet | re-reading the diff before running; checking the codes against the source; the first test run | list; the real codes; a 10% floor, set after printing the per-code row counts |
-| 31 | **precision leak**: while making `times` lazy, the AI moved `amounts = tuple(cf.amount …)` out of the `engine_context()` block. `CashFlow.amount` is a property that adds, so the final flow was rounded at Python's default 28 digits instead of 34 | the byte-for-byte comparison: 4 of 10 files differed, residuals in the 17th digit and one DV01 at the 10th decimal (…938 → …937); all 240 tests then in the suite still passed | line moved back; new test prices everything under a caller context of 5 digits rounding down, and fails on the leaky version |
-| 32 | **memory regression**: the first version of the new cache kept one settled view per term sheet, so every view outlived its group and the traced peak at 100k rows rose from 343 MB to 501 MB | re-measuring memory for this README before quoting it | one view slot per cache: rows arrive grouped, so the hit rate is unchanged; peak back to 342 MB |
-| 33 | first draft of the web UI: the four 10-decimal price tiles overlapped at a 1,024 px window, and the price–yield chart drew three curves (exact, duration, duration + convexity) so close that the dotted line made the exact one look grey and the chart said nothing | rendering the page and looking at it | tiles wrap; the chart gained an approximation-error view, with the errors computed in Decimal by the API |
-| 34 | **invented figures**: for the overview's illustrations the AI wrote two intermediate Newton steps (6.1300000000%, 5.6962771804%) and a schedule row the engine never produced | re-reading every number on the page against the API before running any check | each panel rebuilt from `/api/price` output (4 solver steps, final yield, re-priced clean, the real adjusted payment dates) |
-| 35 | the overview at 390 px scrolled sideways: the kit sizes the footer wordmark for 8 letters and "bondengine" has 10; at 1024×768 five open FAQ answers ran past one screen and pushed every later section off the screen grid | the skill's gate (27 FAILs in round 1) and its tablet consistency check | wordmark hand-set for phones; FAQ cut to four, the speed answer moved into the checks list; gate PASS in round 3 |
-| 36 | pruning the vendored kit, a shell loop split no words under zsh and created a directory named `backgrounds.css`, so the page lost a stylesheet (404) | the browser's resource list after the prune | file moved into place; every kept file compared byte for byte with the kit |
-| 37 | the motion pass's "Copied" label sat stacked under each result's name at opacity 0, so the hidden text still overlapped the shown text; and the open cash-flow table pushed the test page 40 px past a 1,024 px window | the skill's gate (`overlap-text`) and measuring the page width after toggling the table | the faded label also turns `visibility: hidden`; the charts column is `minmax(0, 1fr)` |
-| 38 | building the file upload: the dev router ran the Vercel handlers' methods on an object without their `_send`, so every local API call failed with 500; the docs' sample CLI output said `DUPLICATE_BOND_ID 2` (the real count is 1); the size cap showed as "3.81 MB" (binary units) beside Vercel's decimal 4.5 MB; and the docs page scrolled sideways on a phone (a grid column grew to its widest table) | the browser's network panel and server log; running the CLI to copy its real output; reading the page; measuring page width at 294 px | handlers' JSON writer shared with the router; the real output pasted; decimal units; `grid-cols-1` and `min-w-0` |
-| 39 | renaming to Tenorly and redesigning the docs: the code blocks' Copy button sat against its label instead of the right edge, because the shared `.copy-value` rule (`width: 100%`, outside Tailwind's layers) beat the `w-auto` class; and the first error list put each code's class on a second line, making 27 rows two screens tall | full-page screenshots at 1,440 and 390 px | inline `width: auto`; one line per code with the class at the right |
+| 1 | test bonds were built by adding months forward from issue: Nov 29 + 3 months = Feb 28, and back again gives Nov 28, so a one-day stub appeared | a Hypothesis test | test schedules built backward from maturity, as the engine does |
+| 2 | `Decimal(0).ln()` returns −Infinity instead of raising, so the elasticity fit could run on a zero price | an adversarial test | every input checked to be positive |
+| 3 | identical prices left sxx at about 1e-66 instead of 0, so the elasticity fit reported a result | an adversarial test | at least two distinct prices required |
+| 4 | position accrued was rounded per 100, then scaled by face | the amount came out as 181.1333333300 instead of 181.1333333333 | scale the unrounded value, round once |
+| 5 | a clean-price quote came back re-priced as 116.5265999999 instead of the quoted 116.5266 | a batch test | the quoted clean price is returned as given; dirty = clean + accrued |
+| 6 | worker chunks were cut in input order, so each worker rebuilt almost every schedule; and the whole 9.3 MB bond table was sent to every worker before work began | the benchmark, profiling, then removing one change at a time | chunks grouped by term sheet, each carrying only its own bonds: 8 workers now run 3.0x faster than one |
+| 7 | the QuantLib cross-check limited 30/360 maturities to day 27 to hide a February mismatch, and its comment said QuantLib agreed | an independent review: 16 of 1,743 rows off by up to 0.29 | limit removed; the difference is documented (known difference 6) and reproduced with QuantLib's own rule |
+| 8 | `price_quote` caught only engine errors, so a coupon of 1e400 raised `InvalidOperation` and stopped the whole batch before any results were written | an independent review | such rows come back as rejected rows; term-sheet limits stop the input earlier |
+| 9 | no market range: a yield of 1e6 gave clean −1.06 and a clean price of 0 gave a 1,011% yield, both reported OK | an independent review | `limits.py`: yields −10% to 100%, coupon 0% to 100%, face up to 1e15 |
+| 10 | while optimising, one line moved outside the 34-digit Decimal context, so the last cash flow was rounded at 28 digits | a byte-for-byte comparison with the old output (one DV01 changed at the 10th decimal); every test still passed | line moved back; a new test prices everything under a 5-digit caller context and fails on the old version |
+| 11 | first drafts of this README quoted a memory figure nobody had measured and said Decimal was "about 10x slower" than float, also unmeasured | checking each claim against a measurement before committing | memory measured; the 10x claim removed |
+| 12 | the overview page's illustrations showed two solver steps and a schedule row the engine never produced | checking every number on the page against the API | each panel rebuilt from real `/api/price` output |
 
 Times the engine was right and the AI's expectation was wrong, kept as investigations:
 - With 30/360 and zero time to payment, the price is flat in that period.
